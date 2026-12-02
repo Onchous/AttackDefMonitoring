@@ -7,7 +7,7 @@ ENV_FILE=${ENV_FILE:-$ROOT/.env}
 PORT=${PORT:-5001}
 IFACE=${IFACE:-any}
 INTERVAL=${INTERVAL:-10}
-UPLOAD_URL=${UPLOAD_URL:-http://127.0.0.1:8080}
+UPLOAD_URL=${UPLOAD_URL:-http://127.0.0.1:6752}
 CAPTURE_DIR=${CAPTURE_DIR:-/var/lib/pkappa2-capture-$PORT}
 
 # Read dotenv as data, without executing shell expressions.

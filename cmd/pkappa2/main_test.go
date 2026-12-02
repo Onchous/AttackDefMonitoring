@@ -148,6 +148,47 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestBasicAuthMiddleware(t *testing.T) {
+	protected := basicAuthMiddleware("admin", "correct-password", "Pkappa2")(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	)
+
+	tests := []struct {
+		name     string
+		username string
+		password string
+		want     int
+	}{
+		{name: "valid", username: "admin", password: "correct-password", want: http.StatusNoContent},
+		{name: "wrong username", username: "someone", password: "correct-password", want: http.StatusUnauthorized},
+		{name: "wrong password", username: "admin", password: "wrong", want: http.StatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.SetBasicAuth(tt.username, tt.password)
+			rr := httptest.NewRecorder()
+			protected.ServeHTTP(rr, req)
+			if rr.Code != tt.want {
+				t.Fatalf("status = %d, want %d", rr.Code, tt.want)
+			}
+		})
+	}
+
+	disabled := basicAuthMiddleware("admin", "", "Pkappa2")(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	)
+	rr := httptest.NewRecorder()
+	disabled.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("disabled auth status = %d, want %d", rr.Code, http.StatusNoContent)
+	}
+}
+
 func TestStatus(t *testing.T) {
 	dirs := makeTempdirs(t)
 	mgr := makeManager(t, dirs)

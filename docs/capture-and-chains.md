@@ -9,7 +9,7 @@ sudo bash scripts/setup.sh
 ```
 
 Команда запускает Pkappa2 и сборщик `capture`. Обновите вкладку
-`http://IP_ХОСТА:8080`. Логин `admin`, пароль из `PKAPPA2_USER_PASSWORD` в `.env`.
+`http://IP_ХОСТА:6752`. Логин `admin`, пароль из `PKAPPA2_USER_PASSWORD` в `.env`.
 Для уже развёрнутой версии выполните `sudo docker compose up -d --build`
 и обновите страницу через Ctrl+Shift+R.
 Важно запустить оба сервиса: команда с одним аргументом `pkappa2` не запускает
@@ -117,12 +117,9 @@ Hop-by-hop заголовки удаляются. `Host`, `Origin` и `Referer` 
 Перенаправления выполняются как отдельные захваченные запросы.
 
 Кнопка **В DestructiveFarm** записывает файл без перезаписи существующего и не
-запускает его. `scripts/setup.sh` автоматически выбирает
-`../DestructiveFarm/client`, если ферма лежит рядом. Для другого расположения:
-
-```env
-DESTRUCTIVE_FARM_CLIENT_DIR=/absolute/path/to/DestructiveFarm/client
-```
+запускает его. `scripts/setup.sh` выбирает соседний `../DestructiveFarm/client`,
+если он существует; иначе файлы попадают в локальный `farm_exports`. Путь можно
+изменить через `DESTRUCTIVE_FARM_CLIENT_DIR` в `.env`.
 
 После экспорта запустите файл штатной командой фермы из её каталога клиента:
 

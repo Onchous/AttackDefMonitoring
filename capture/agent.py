@@ -278,7 +278,7 @@ class Controller:
                     pass
 
     def upload(self):
-        url = os.environ.get("UPLOAD_URL", "http://127.0.0.1:8080").rstrip("/")
+        url = os.environ.get("UPLOAD_URL", "http://127.0.0.1:6752").rstrip("/")
         password = os.environ.get("PKAPPA2_PCAP_PASSWORD", "")
         auth = base64.b64encode(f"pcap:{password}".encode()).decode()
         while not self.closing.is_set():

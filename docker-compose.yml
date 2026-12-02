@@ -3,22 +3,34 @@ services:
     build:
       context: .
     ports:
-      - "${PKAPPA2_BIND_ADDRESS:-0.0.0.0}:${PKAPPA2_HTTP_PORT:-8080}:8080"
+      # The public endpoint is intentionally fixed so the same archive behaves
+      # identically on every host. There is no secondary/internal web port.
+      - "0.0.0.0:6752:6752"
     volumes:
       - pkappa2-data:/data
       - ./converters:/app/converters
       - capture-control:/run/pkappa2-capture:ro
+      # On a vulnbox this defaults to ./farm_exports. When DestructiveFarm is
+      # installed beside this repository, scripts/setup.sh points it there.
       - "${DESTRUCTIVE_FARM_CLIENT_DIR:-./farm_exports}:/farm-exports"
       # Uncomment the following line to use a local directory for new pcap files
       # - ./pcaps_incoming:/pcaps_in
     restart: unless-stopped
-    env_file:
-      # Change values in .env file
-      - .env
     environment:
+      PKAPPA2_BASE_DIR: /data
+      PKAPPA2_WATCH_DIR: /pcaps_in
+      PKAPPA2_ADDRESS: ":6752"
+      PKAPPA2_USER_PASSWORD: "${PKAPPA2_USER_PASSWORD:-}"
+      PKAPPA2_PCAP_PASSWORD: "${PKAPPA2_PCAP_PASSWORD:-}"
       PKAPPA2_FARM_EXPORT_DIR: /farm-exports
     group_add:
       - "${PKAPPA2_FARM_EXPORT_GID:-1000}"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6752/healthz', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   capture:
     build:
@@ -35,11 +47,15 @@ services:
     volumes:
       - capture-control:/run/pkappa2-capture
       - capture-state:/state
-    env_file:
-      - .env
     environment:
-      UPLOAD_URL: http://127.0.0.1:${PKAPPA2_HTTP_PORT:-8080}
+      # capture uses the host network in order to see the vulnbox interfaces.
+      # It reaches pkappa2 through the host's fixed published port.
+      UPLOAD_URL: http://127.0.0.1:6752
+      PKAPPA2_PCAP_PASSWORD: "${PKAPPA2_PCAP_PASSWORD:-}"
     restart: unless-stopped
+    depends_on:
+      pkappa2:
+        condition: service_healthy
 
 volumes:
   capture-control:

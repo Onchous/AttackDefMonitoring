@@ -24,16 +24,18 @@ COPY --from=backend_builder /app/web/dist ./web/dist
 # The original image's adduser allocated UID/GID 1001 after Ubuntu's
 # built-in 1000 account. Keep that identity for existing /data volumes.
 RUN groupadd --gid 1001 pkappa2 && useradd --uid 1001 --gid pkappa2 --create-home pkappa2
-RUN mkdir -p /data /pcaps_in /app/converters && chown pkappa2:pkappa2 /data /pcaps_in /app/converters
+RUN mkdir -p /data /pcaps_in /app/converters /farm-exports && \
+    chown pkappa2:pkappa2 /data /pcaps_in /app/converters /farm-exports
 USER pkappa2
 
-EXPOSE 8080
+EXPOSE 6752
 VOLUME /data
 VOLUME /pcaps_in
 VOLUME /app/converters
+VOLUME /farm-exports
 
 ENV PKAPPA2_BASE_DIR="/data"
 ENV PKAPPA2_WATCH_DIR="/pcaps_in"
-ENV PKAPPA2_ADDRESS=":8080"
+ENV PKAPPA2_ADDRESS=":6752"
 
 ENTRYPOINT [ "/app/pkappa2" ]

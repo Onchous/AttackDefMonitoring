@@ -23,6 +23,7 @@ venv/
 /a1
 /flagout.txt
 /farm_exports/
+/ai-dumps/
 /scripts/a[0-9]*.py
 /scripts/pocara.py
 
