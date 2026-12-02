@@ -237,7 +237,15 @@ const copyArea = ref<HTMLTextAreaElement | null>(null);
 let generation = 0;
 
 const chainGrouping = computed<ChainGrouping>(() =>
-  route.query.chainBy === "client-ip" ? "client-ip" : "connection",
+  ["client-port", "cookie", "client-ip"].includes(String(route.query.chainBy))
+    ? (route.query.chainBy as ChainGrouping)
+    : "connection",
+);
+const cookieStreamIds = computed(() =>
+  String(route.query.chainIds ?? "")
+    .split(",")
+    .filter((value) => /^\d+$/.test(value))
+    .map(Number),
 );
 
 const selectedData = computed(() => {
@@ -262,7 +270,12 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => [props.stream.Stream.ID, chainGrouping.value] as const,
+  () =>
+    [
+      props.stream.Stream.ID,
+      chainGrouping.value,
+      String(route.query.chainIds ?? ""),
+    ] as const,
   async () => {
     const current = ++generation;
     loading.value = true;
@@ -271,7 +284,11 @@ watch(
     selectedIds.value = [];
     code.value = "";
     try {
-      const loaded = await loadChain(props.stream, chainGrouping.value);
+      const loaded = await loadChain(
+        props.stream,
+        chainGrouping.value,
+        cookieStreamIds.value,
+      );
       if (generation === current) {
         data.value = loaded;
         selectAll();

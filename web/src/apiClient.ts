@@ -239,10 +239,18 @@ const APIClient = {
       await client.delete<CaptureStatus>("/capture/sources", { data: { Name } })
     ).data;
   },
-  async searchChainStreams(stream: Stream, page: number) {
+  async searchChainStreams(
+    stream: Stream,
+    page: number,
+    grouping: "client-port" | "client-ip" = "client-ip",
+  ) {
+    const identity =
+      grouping === "client-port"
+        ? `chost:${stream.Client.Host} cport:${stream.Client.Port} shost:${stream.Server.Host} sport:${stream.Server.Port} protocol:${stream.Protocol.toLowerCase()}`
+        : `chost:${stream.Client.Host}`;
     const response = await client.post(
       "/search.json",
-      `@seed:id:${stream.ID} chost:${stream.Client.Host} ftime:"@seed:ftime@-31s:@seed:ftime@+31s" sort:ftime,id`,
+      `@seed:id:${stream.ID} ${identity} ftime:"@seed:ftime@-31s:@seed:ftime@+31s" sort:ftime,id`,
       { params: { page } },
     );
     if (!isSearchResponse(response.data))

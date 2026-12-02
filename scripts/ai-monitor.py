@@ -290,36 +290,61 @@ def endpoint_label(endpoint: dict[str, Any]) -> str:
 
 
 def group_chains(
-    results: Iterable[dict[str, Any]], grouping: str = "connection"
+    results: Iterable[dict[str, Any]],
+    grouping: str = "client-port",
+    cookie_keys: dict[int, set[str]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """Group streams without mistaking a shared NAT address for an attacker.
 
-    Every indexed TCP/UDP stream is a separate connection by default. The
-    client-IP/one-second heuristic is retained only as an explicit opt-in for
-    games where client addresses are known to be unique.
+    The default joins only an identical transport tuple with <=1 second between
+    stream starts. Cookie mode uses SHA-256 fingerprints of exact HTTP cookie
+    pairs; raw cookie values never enter the returned bundle.
     """
-    if grouping not in {"connection", "client-ip"}:
+    if grouping not in {"connection", "client-port", "cookie", "client-ip"}:
         raise ValueError(f"unsupported grouping: {grouping}")
 
-    chains: list[list[dict[str, Any]]] = []
-    latest: dict[str, list[dict[str, Any]]] = {}
     ordered = sorted(results, key=lambda item: (stream_time(item), int(item["Stream"]["ID"])))
     if grouping == "connection":
         return [[item] for item in reversed(ordered)]
 
-    for result in ordered:
-        client = str(result["Stream"]["Client"]["Host"])
-        current = latest.get(client)
-        start = stream_time(result)
-        if current:
-            previous_start = stream_time(current[-1])
-            if (start - previous_start).total_seconds() > CHAIN_GAP_SECONDS:
-                current = None
-        if current is None:
-            current = []
-            latest[client] = current
-            chains.append(current)
-        current.append(result)
+    parents = list(range(len(ordered)))
+    starts = [stream_time(item) for item in ordered]
+    latest: dict[Any, int] = {}
+
+    def find(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parents[right_root] = left_root
+
+    for index, result in enumerate(ordered):
+        stream_id = int(result["Stream"]["ID"])
+        if grouping == "client-port":
+            keys: Iterable[Any] = (connection_key(result),)
+        elif grouping == "cookie":
+            captured = (cookie_keys or {}).get(stream_id, set())
+            keys = captured or {("no-cookie", stream_id)}
+        else:
+            keys = (str(result["Stream"]["Client"]["Host"]),)
+
+        for key in keys:
+            previous = latest.get(key)
+            if previous is not None:
+                gap = (starts[index] - starts[previous]).total_seconds()
+                if gap <= CHAIN_GAP_SECONDS:
+                    union(index, previous)
+            latest[key] = index
+
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for index, result in enumerate(ordered):
+        grouped.setdefault(find(index), []).append(result)
+    chains = list(grouped.values())
     return sorted(chains, key=lambda chain: stream_time(chain[0]), reverse=True)
 
 
@@ -358,6 +383,45 @@ def decode_chunk(content: str) -> bytes:
         return base64.b64decode(content, validate=True)
     except (ValueError, TypeError) as error:
         raise MonitorError("A stream contains invalid base64 data") from error
+
+
+def cookie_fingerprints(detail: dict[str, Any]) -> set[str]:
+    """Return bounded cookie fingerprints without retaining values in output."""
+    directions = {0: bytearray(), 1: bytearray()}
+    for chunk in detail.get("Data", []):
+        direction = int(chunk.get("Direction", 0))
+        if direction not in directions or len(directions[direction]) >= 65536:
+            continue
+        raw = decode_chunk(str(chunk.get("Content", "")))
+        remaining = 65536 - len(directions[direction])
+        directions[direction].extend(raw[:remaining])
+
+    pairs: list[bytes] = []
+    for match in re.finditer(rb"(?im)^cookie\s*:\s*([^\r\n]{0,8192})", directions[0]):
+        pairs.extend(match.group(1).split(b";"))
+    for match in re.finditer(rb"(?im)^set-cookie\s*:\s*([^\r\n]{0,8192})", directions[1]):
+        pairs.append(match.group(1).split(b";", 1)[0])
+
+    normalized: list[tuple[bytes, bytes]] = []
+    for pair in pairs:
+        if len(normalized) >= 128:
+            break
+        if b"=" not in pair:
+            continue
+        name, value = pair.split(b"=", 1)
+        name = name.strip().lower()
+        value = value.strip()
+        if not name or not value or len(name) > 256 or len(value) > 4096:
+            continue
+        normalized.append((name, value))
+
+    session_name = re.compile(rb"(?:session|sess|sid|auth|token|jwt|login|user)", re.I)
+    preferred = [pair for pair in normalized if session_name.search(pair[0])]
+    selected = preferred or normalized
+    fingerprints: set[str] = set()
+    for name, value in selected:
+        fingerprints.add(hashlib.sha256(name + b"\0" + value).hexdigest())
+    return fingerprints
 
 
 def render_stream(
@@ -476,9 +540,7 @@ def create_bundle(args: argparse.Namespace, client: MonitorClient) -> Path:
     if not results:
         raise MonitorError(f"No streams matched {query!r} in the requested time window")
 
-    grouping = getattr(args, "group_by", "connection")
-    chains = group_chains(results, grouping)[: args.max_chains]
-    selected = [item for chain in chains for item in chain]
+    grouping = getattr(args, "group_by", "client-port")
     converter_query = urllib.parse.urlencode({"converter": args.converter})
 
     def load_detail(result: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -487,9 +549,26 @@ def create_bundle(args: argparse.Namespace, client: MonitorClient) -> Path:
         return stream_id, detail
 
     details: dict[int, dict[str, Any]] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(selected))) as executor:
-        for stream_id, detail in executor.map(load_detail, selected):
-            details[stream_id] = detail
+
+    def load_details(items: list[dict[str, Any]]) -> None:
+        missing = [item for item in items if int(item["Stream"]["ID"]) not in details]
+        if not missing:
+            return
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(missing))) as executor:
+            for stream_id, detail in executor.map(load_detail, missing):
+                details[stream_id] = detail
+
+    cookie_keys: dict[int, set[str]] = {}
+    if grouping == "cookie":
+        load_details(results)
+        cookie_keys = {
+            stream_id: cookie_fingerprints(detail)
+            for stream_id, detail in details.items()
+        }
+
+    chains = group_chains(results, grouping, cookie_keys)[: args.max_chains]
+    selected = [item for chain in chains for item in chain]
+    load_details(selected)
 
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     output_root = Path(args.output).expanduser().resolve()
@@ -616,11 +695,11 @@ def build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--max-chains", type=int, default=10)
     bundle.add_argument(
         "--group-by",
-        choices=("connection", "client-ip"),
-        default="connection",
+        choices=("connection", "client-port", "cookie", "client-ip"),
+        default="client-port",
         help=(
-            "connection is NAT-safe (default); client-ip joins starts from the same "
-            "IP with gaps of at most one second"
+            "client-port is the NAT-safe default; cookie groups exact HTTP cookie "
+            "fingerprints; client-ip is only for games with unique attacker IPs"
         ),
     )
     bundle.add_argument("--max-stream-bytes", type=int, default=128 * 1024)

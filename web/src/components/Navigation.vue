@@ -69,22 +69,8 @@
             :class="{ tagSelected: inQuery(tag.Name) }"
             v-bind="hoverProps"
             :style="{ backgroundColor: tag.Color }"
-            :to="
-              store.config.AutoInsertLimitToQuery
-                ? {
-                    name: 'search',
-                    query: {
-                      q: tagForURI(tag.Name) + ' ltime:-1h:',
-                    },
-                  }
-                : {
-                    name: 'search',
-                    query: {
-                      q: tagForURI(tag.Name),
-                    },
-                  }
-            "
-            @click.shift.prevent="appendOrRemoveFilter(tag.Name)"
+            @click.exact.prevent="activateSidebarFilter(tag.Name)"
+            @click.shift.stop.prevent="appendOrRemoveFilter(tag.Name)"
           >
             <v-list-item-title
               class="text-truncate"
@@ -473,6 +459,99 @@ function showTagNameChangeDialog(tagId: string) {
   EventBus.emit("showTagNameChangeDialog", tagId);
 }
 
+type ParsedFilter = {
+  start: number;
+  len: number;
+  pieces: { keyword: string; value: string };
+};
+
+function parsedFilters(query: string): ParsedFilter[] {
+  return Object.values(analyze(query)).flatMap((entries) =>
+    entries.map((entry) => entry as ParsedFilter),
+  );
+}
+
+function selectedFilter(name: string): ParsedFilter["pieces"] | undefined {
+  return parsedFilters(decodeURIComponent(tagForURI(name)).trim())[0]?.pieces;
+}
+
+function removeFilters(
+  query: string,
+  predicate: (pieces: ParsedFilter["pieces"]) => boolean,
+): string {
+  let updated = query;
+  const matches = parsedFilters(query)
+    .filter((entry) => predicate(entry.pieces))
+    .sort((left, right) => right.start - left.start);
+  for (const entry of matches)
+    updated =
+      updated.slice(0, entry.start) + updated.slice(entry.start + entry.len);
+  return updated.trim();
+}
+
+function formatFilter(entry: ParsedFilter["pieces"]): string {
+  const value = /\s/g.test(entry.value.trim())
+    ? `"${entry.value}"`
+    : entry.value;
+  return `${entry.keyword.trim()}:${value}`;
+}
+
+function addFilter(query: string, entry: ParsedFilter["pieces"]): string {
+  return `${query.trim()} ${formatFilter(entry)}`.trim();
+}
+
+async function navigateToQuery(query: string) {
+  await router
+    .push({ name: "search", query: { q: query.trim() } })
+    .catch(() => console.warn("Duplicated navigation"));
+}
+
+async function activateSidebarFilter(name: string) {
+  const query = (route.query.q as string) ?? "";
+  const selected = selectedFilter(name);
+  if (!selected) return;
+  const keyword = selected.keyword.trim();
+  const value = selected.value;
+  const isFlag = keyword === "tag" && /^(?:flag_in|flag_out)$/i.test(value);
+  const current = parsedFilters(query);
+
+  if (keyword === "service") {
+    const withoutService = removeFilters(
+      query,
+      (pieces) => pieces.keyword.trim() === "service",
+    );
+    await navigateToQuery(addFilter(withoutService, selected));
+    return;
+  }
+
+  if (
+    isFlag &&
+    current.some((entry) => entry.pieces.keyword.trim() === "service")
+  ) {
+    const alreadySelected = current.some(
+      (entry) =>
+        entry.pieces.keyword.trim() === "tag" && entry.pieces.value === value,
+    );
+    const withoutFlagDirection = removeFilters(
+      query,
+      (pieces) =>
+        pieces.keyword.trim() === "tag" &&
+        /^(?:flag_in|flag_out)$/i.test(pieces.value),
+    );
+    await navigateToQuery(
+      alreadySelected
+        ? withoutFlagDirection
+        : addFilter(withoutFlagDirection, selected),
+    );
+    return;
+  }
+
+  const single =
+    tagForURI(name) +
+    (store.config.AutoInsertLimitToQuery ? " ltime:-1h:" : "");
+  await navigateToQuery(single);
+}
+
 async function appendOrRemoveFilter(name: string) {
   const query = (route?.query?.q as string) ?? "";
 
@@ -487,30 +566,21 @@ async function appendOrRemoveFilter(name: string) {
     return;
   }
 
-  function formatValue(value: string) {
-    return /\s/g.test(value.trim()) ? `"${value}"` : value;
-  }
-
-  function formatTag(entry: { [key: string]: string }) {
-    return entry.keyword.trim() + ":" + formatValue(entry.value);
-  }
-
   let newQuery = query.trim();
   if (
     current.find(
       (e) => e.keyword === newSelected.keyword && e.value === newSelected.value,
     ) === undefined
   ) {
-    newQuery = newQuery + " " + formatTag(newSelected);
+    newQuery = addFilter(newQuery, newSelected as ParsedFilter["pieces"]);
   } else {
+    const formatted = formatFilter(newSelected as ParsedFilter["pieces"]);
     newQuery = newQuery
-      .replaceAll(" " + formatTag(newSelected), "")
-      .replaceAll(formatTag(newSelected), "");
+      .replaceAll(" " + formatted, "")
+      .replaceAll(formatted, "");
   }
 
-  await router
-    .push({ name: "search", query: { q: newQuery.trim() } })
-    .catch(() => console.warn("Duplicated navigation"));
+  await navigateToQuery(newQuery);
 }
 </script>
 

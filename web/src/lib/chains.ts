@@ -8,7 +8,10 @@ export type Chain = {
   end: number;
 };
 
-export type ChainGrouping = "connection" | "client-ip";
+export type ChainGrouping =
+  "connection" | "client-port" | "cookie" | "client-ip";
+
+export type StreamCookieKeys = ReadonlyMap<number, readonly string[]>;
 
 function connectionKey(stream: Result["Stream"]): string {
   return [
@@ -23,17 +26,20 @@ function connectionKey(stream: Result["Stream"]): string {
 /**
  * Group captured streams for review.
  *
- * `connection` is deliberately the default: every indexed TCP/UDP stream is
- * an independent session. This is safe when all attackers share a masquerade
- * address because an IP-only heuristic cannot identify the original client.
+ * `client-port` is the NAT-safe default. It groups repeated streams for the
+ * same transport tuple only while their start gap is <= `gap`.
+ *
+ * `cookie` uses exact, in-memory HTTP cookie fingerprints supplied by the
+ * caller. Streams without a usable cookie are kept separate.
  *
  * `client-ip` is an explicit heuristic for non-NAT games. It joins connection
  * starts from the same client IP while the gap between starts is <= `gap`.
  */
 export function groupChains(
   results: Result[],
-  grouping: ChainGrouping = "connection",
+  grouping: ChainGrouping = "client-port",
   gap = 1000,
+  cookieKeys: StreamCookieKeys = new Map(),
 ): Chain[] {
   const ordered = [...results].sort(
     (a, b) =>
@@ -56,30 +62,63 @@ export function groupChains(
       .sort((a, b) => b.start - a.start);
   }
 
-  const chains: Chain[] = [];
-  const latest = new Map<string, Chain & { lastStart: number }>();
-  for (const result of ordered) {
-    const stream = result.Stream;
-    const start = Date.parse(stream.FirstPacket);
-    const end = Date.parse(stream.LastPacket);
-    const key = stream.Client.Host;
-    let chain = latest.get(key);
-    if (!chain || start - chain.lastStart > gap) {
-      chain = {
-        key: `client-ip\u0000${key}\u0000${stream.ID}`,
-        client: stream.Client.Host,
-        streams: [],
-        start,
-        end,
-        lastStart: start,
-      };
-      latest.set(key, chain);
-      chains.push(chain);
+  const parent = ordered.map((_, index) => index);
+  const starts = ordered.map((result) => Date.parse(result.Stream.FirstPacket));
+  const latest = new Map<string, number>();
+
+  const find = (index: number): number => {
+    while (parent[index] !== index) {
+      parent[index] = parent[parent[index]];
+      index = parent[index];
     }
-    chain.streams.push(result);
-    chain.end = Math.max(chain.end, end);
-    chain.lastStart = start;
-  }
+    return index;
+  };
+  const union = (left: number, right: number) => {
+    const leftRoot = find(left);
+    const rightRoot = find(right);
+    if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
+  };
+
+  ordered.forEach((result, index) => {
+    const stream = result.Stream;
+    let keys: readonly string[];
+    if (grouping === "client-port") {
+      keys = [connectionKey(stream)];
+    } else if (grouping === "cookie") {
+      const captured = cookieKeys.get(stream.ID) ?? [];
+      keys = captured.length ? captured : [`no-cookie\u0000${stream.ID}`];
+    } else {
+      keys = [stream.Client.Host];
+    }
+
+    for (const key of keys) {
+      const previous = latest.get(key);
+      if (previous !== undefined && starts[index] - starts[previous] <= gap)
+        union(index, previous);
+      latest.set(key, index);
+    }
+  });
+
+  const grouped = new Map<number, Result[]>();
+  ordered.forEach((result, index) => {
+    const root = find(index);
+    const values = grouped.get(root) ?? [];
+    values.push(result);
+    grouped.set(root, values);
+  });
+
+  const chains: Chain[] = [...grouped.values()].map((streams) => {
+    const first = streams[0].Stream;
+    return {
+      key: `${grouping}\u0000${first.ID}`,
+      client: first.Client.Host,
+      streams,
+      start: Date.parse(first.FirstPacket),
+      end: Math.max(
+        ...streams.map((item) => Date.parse(item.Stream.LastPacket)),
+      ),
+    };
+  });
   return chains.sort((a, b) => b.start - a.start);
 }
 

@@ -7,12 +7,29 @@ import { groupChains, type ChainGrouping } from "./chains";
 const MAX_PAGES = 50;
 const MAX_CHAIN_WINDOWS = 20;
 
-export async function clientStreams(stream: Stream): Promise<Result[]> {
-  if (!/^[0-9a-fA-F:.]+$/.test(stream.Client.Host))
+export async function clientStreams(
+  stream: Stream,
+  grouping: "client-port" | "client-ip",
+): Promise<Result[]> {
+  if (
+    !/^[0-9a-fA-F:.]+$/.test(stream.Client.Host) ||
+    !/^[0-9a-fA-F:.]+$/.test(stream.Server.Host)
+  )
     throw new Error("Invalid stream address");
+  if (
+    !Number.isInteger(stream.Client.Port) ||
+    stream.Client.Port < 1 ||
+    stream.Client.Port > 65535 ||
+    !Number.isInteger(stream.Server.Port) ||
+    stream.Server.Port < 1 ||
+    stream.Server.Port > 65535
+  )
+    throw new Error("Invalid stream port");
+  if (!/^(?:TCP|UDP|SCTP)$/i.test(stream.Protocol))
+    throw new Error("Invalid stream protocol");
   const all: Result[] = [];
   for (let page = 0; page < MAX_PAGES; page++) {
-    const result = await APIClient.searchChainStreams(stream, page);
+    const result = await APIClient.searchChainStreams(stream, page, grouping);
     if ("Error" in result) throw new Error(result.Error);
     all.push(...result.Results);
     if (!result.MoreResults) break;
@@ -29,9 +46,11 @@ export async function clientStreams(stream: Stream): Promise<Result[]> {
  */
 export async function completeChainStreams(
   stream: Stream,
-  grouping: ChainGrouping = "connection",
+  grouping: ChainGrouping = "client-port",
 ): Promise<Result[]> {
   if (grouping === "connection") return [{ Stream: stream, Tags: [] }];
+  if (grouping === "cookie")
+    throw new Error("Cookie chains require explicit stream IDs");
 
   const merged = new Map<number, Result>();
   const fetchedAnchors = new Set<number>();
@@ -42,7 +61,9 @@ export async function completeChainStreams(
     if (windows + anchors.length > MAX_CHAIN_WINDOWS)
       throw new Error("Chain exceeds the 20-window safety limit");
     windows += anchors.length;
-    const batches = await Promise.all(anchors.map(clientStreams));
+    const batches = await Promise.all(
+      anchors.map((anchor) => clientStreams(anchor, grouping)),
+    );
     for (const anchor of anchors) fetchedAnchors.add(anchor.ID);
     for (const result of batches.flat()) merged.set(result.Stream.ID, result);
     if (!merged.has(stream.ID))
@@ -70,9 +91,36 @@ export async function completeChainStreams(
 
 export async function loadChain(
   seed: StreamData,
-  grouping: ChainGrouping = "connection",
+  grouping: ChainGrouping = "client-port",
+  cookieStreamIds: readonly number[] = [],
 ): Promise<StreamData[]> {
   if (grouping === "connection") return [seed];
+  if (grouping === "cookie") {
+    const ids = [...new Set(cookieStreamIds)]
+      .filter((id) => Number.isSafeInteger(id) && id > 0)
+      .slice(0, 200);
+    if (!ids.includes(seed.Stream.ID)) ids.push(seed.Stream.ID);
+    const data: StreamData[] = [];
+    for (let index = 0; index < ids.length; index += 6) {
+      data.push(
+        ...(await Promise.all(
+          ids
+            .slice(index, index + 6)
+            .map((id) =>
+              id === seed.Stream.ID
+                ? Promise.resolve(seed)
+                : APIClient.getStream(id, "none"),
+            ),
+        )),
+      );
+    }
+    return data.sort(
+      (left, right) =>
+        Date.parse(left.Stream.FirstPacket) -
+          Date.parse(right.Stream.FirstPacket) ||
+        left.Stream.ID - right.Stream.ID,
+    );
+  }
 
   const results = await completeChainStreams(seed.Stream, grouping);
   if (!results.some((item) => item.Stream.ID === seed.Stream.ID))

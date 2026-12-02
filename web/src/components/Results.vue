@@ -1,16 +1,26 @@
 <template>
   <div>
     <ToolBar>
-      <v-btn
-        :variant="chainView ? 'tonal' : 'text'"
-        :title="
-          chainView
-            ? 'Переключить на отдельные NAT-safe соединения'
-            : 'Объединить соединения одного IP с окном 1 секунда'
-        "
-        @click="chainView = !chainView"
-        >{{ chainView ? "Режим: IP · 1 сек" : "Режим: NAT-safe" }}</v-btn
-      >
+      <v-menu location="bottom start">
+        <template #activator="{ props }">
+          <v-btn v-bind="props" variant="tonal" append-icon="mdi-menu-down">
+            Группировка: {{ groupingLabel }}
+          </v-btn>
+        </template>
+        <v-list density="compact">
+          <v-list-item
+            v-for="option in groupingOptions"
+            :key="option.value"
+            :active="groupingMode === option.value"
+            @click="groupingMode = option.value"
+          >
+            <v-list-item-title>{{ option.label }}</v-list-item-title>
+            <v-list-item-subtitle>{{
+              option.description
+            }}</v-list-item-subtitle>
+          </v-list-item>
+        </v-list>
+      </v-menu>
       <v-tooltip location="bottom">
         <template #activator="{ props }">
           <v-btn
@@ -202,7 +212,11 @@
       ><span class="text-subtitle-1">No streams matched your search.</span>
     </div>
     <v-infinite-scroll v-else @load="load">
-      <EventChains v-if="chainView" :results="streams.result.Results" />
+      <EventChains
+        v-if="groupingMode !== 'connection'"
+        :results="streams.result.Results"
+        :grouping="groupingMode"
+      />
       <v-table v-else density="compact" hover>
         <template #default>
           <thead>
@@ -355,11 +369,50 @@ import {
   tagify,
 } from "@/filters";
 import { getContrastTextColor } from "@/lib/colors";
+import type { ChainGrouping } from "@/lib/chains";
 import prettyBytes from "pretty-bytes";
 
-// Individual indexed connections are the safe default when attackers share a
-// masquerade address. IP bursts remain available as an explicit heuristic.
-const chainView = ref(false);
+const groupingOptions: {
+  value: ChainGrouping;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "client-port",
+    label: "NAT-порт · 1 сек",
+    description:
+      "Разные source-port отдельно; разрыв больше секунды делит цепь",
+  },
+  {
+    value: "cookie",
+    label: "Cookie · 1 сек",
+    description: "Только совпадающие HTTP Cookie; значения не отображаются",
+  },
+  {
+    value: "client-ip",
+    label: "IP · 1 сек",
+    description: "Только для игр без общего NAT",
+  },
+  {
+    value: "connection",
+    label: "Отдельные соединения",
+    description: "Один индексированный TCP/UDP stream на строку",
+  },
+];
+const storedGrouping = localStorage.getItem("streamGroupingMode");
+const groupingMode = ref<ChainGrouping>(
+  groupingOptions.some((option) => option.value === storedGrouping)
+    ? (storedGrouping as ChainGrouping)
+    : "client-port",
+);
+const groupingLabel = computed(
+  () =>
+    groupingOptions.find((option) => option.value === groupingMode.value)
+      ?.label ?? groupingMode.value,
+);
+watch(groupingMode, (value) =>
+  localStorage.setItem("streamGroupingMode", value),
+);
 const store = useRootStore();
 const route = useRoute();
 const router = useRouter();

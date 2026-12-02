@@ -79,21 +79,54 @@ class AIMonitorTests(unittest.TestCase):
         ids = sorted(sorted(item["Stream"]["ID"] for item in chain) for chain in chains)
         self.assertEqual(ids, [[1, 3], [2], [4]])
 
-    def test_default_grouping_keeps_shared_nat_connections_separate(self):
+    def test_default_nat_port_grouping_uses_tuple_and_exact_one_second(self):
         streams = [
             result(1, "203.0.113.10", "2026-12-02T10:00:00Z"),
-            result(2, "203.0.113.10", "2026-12-02T10:00:00.100Z"),
-            result(3, "203.0.113.10", "2026-12-02T10:00:00.200Z", port=8080),
+            result(2, "203.0.113.10", "2026-12-02T10:00:01Z"),
+            result(3, "203.0.113.10", "2026-12-02T10:00:02.001Z"),
+            result(4, "203.0.113.10", "2026-12-02T10:00:00.500Z"),
         ]
-        streams[1]["Stream"]["Client"]["Port"] = 54321
+        streams[3]["Stream"]["Client"]["Port"] = 54321
         chains = ai_monitor.group_chains(streams)
         self.assertEqual(
-            [chain[0]["Stream"]["ID"] for chain in chains],
-            [3, 2, 1],
+            [[item["Stream"]["ID"] for item in chain] for chain in chains],
+            [[3], [4], [1, 2]],
         )
-        self.assertNotEqual(
-            ai_monitor.connection_key(streams[0]),
-            ai_monitor.connection_key(streams[1]),
+
+    def test_cookie_fingerprints_and_one_second_grouping(self):
+        def detail(cookie, response=False):
+            header = (
+                f"HTTP/1.1 200 OK\r\nSet-Cookie: sid={cookie}; HttpOnly\r\n\r\n"
+                if response
+                else f"GET / HTTP/1.1\r\nCookie: sid={cookie}; theme=dark\r\n\r\n"
+            )
+            return {
+                "Data": [
+                    {
+                        "Direction": 1 if response else 0,
+                        "Content": base64.b64encode(header.encode()).decode(),
+                    }
+                ]
+            }
+
+        key_a = ai_monitor.cookie_fingerprints(detail("alpha"))
+        key_a_response = ai_monitor.cookie_fingerprints(detail("alpha", True))
+        key_b = ai_monitor.cookie_fingerprints(detail("beta"))
+        self.assertTrue(key_a & key_a_response)
+        self.assertFalse(key_a & key_b)
+        self.assertNotIn("alpha", "".join(key_a))
+
+        streams = [
+            result(1, "203.0.113.10", "2026-12-02T10:00:00Z"),
+            result(2, "203.0.113.10", "2026-12-02T10:00:01Z"),
+            result(3, "203.0.113.10", "2026-12-02T10:00:02.001Z"),
+            result(4, "203.0.113.10", "2026-12-02T10:00:00.500Z"),
+        ]
+        cookie_keys = {1: key_a, 2: key_a_response, 3: key_a, 4: key_b}
+        chains = ai_monitor.group_chains(streams, "cookie", cookie_keys)
+        self.assertEqual(
+            [[item["Stream"]["ID"] for item in chain] for chain in chains],
+            [[3], [4], [1, 2]],
         )
 
     def test_redaction_removes_flags_and_authentication(self):
@@ -162,7 +195,7 @@ class AIMonitorTests(unittest.TestCase):
                 max_pages=1,
                 max_streams=10,
                 max_chains=5,
-                group_by="connection",
+                group_by="cookie",
                 max_stream_bytes=4096,
                 max_context_bytes=8192,
                 converter="auto",
@@ -180,7 +213,7 @@ class AIMonitorTests(unittest.TestCase):
             self.assertEqual((bundle / "context.md").stat().st_mode & 0o777, 0o600)
             self.assertTrue(bundle.with_suffix(".tar.gz").is_file())
             manifest = (bundle / "manifest.json").read_text(encoding="utf-8")
-            self.assertIn('"groupBy": "connection"', manifest)
+            self.assertIn('"groupBy": "cookie"', manifest)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ const { buildAIExploitPrompt, extractAIExploitCode, validateAIExploitCode } =
   await module("aiExploit");
 const { renderHighlights, matchRanges } = await module("highlight");
 const { parsePorts } = await module("capture");
+const { extractCookieKeys } = await module("cookies");
 const guardedRedirectCode = readFileSync(
   new URL(
     "../../internal/farmexport/testdata/valid-redirect.py",
@@ -95,19 +96,65 @@ test("same client IP spans service ports and a long connection cannot bridge a s
     [[3], [1, 2]],
   );
 });
-test("NAT-safe grouping keeps every captured connection separate by default", () => {
+test("NAT port grouping separates tuples and applies the exact 1s gap", () => {
   const first = result(1, "203.0.113.10", 0);
-  const second = result(2, "203.0.113.10", 100);
-  const third = result(3, "203.0.113.10", 200);
+  const second = result(2, "203.0.113.10", 1_000);
+  const third = result(3, "203.0.113.10", 2_001);
+  const otherSourcePort = result(4, "203.0.113.10", 500);
   second.Stream.Client.Port = first.Stream.Client.Port;
-  third.Stream.Server.Port = 8080;
+  third.Stream.Client.Port = first.Stream.Client.Port;
 
-  const groups = groupChains([first, second, third]);
+  const groups = groupChains([first, second, third, otherSourcePort]);
   assert.deepEqual(
     groups.map((group) => group.streams.map((item) => item.Stream.ID)),
-    [[3], [2], [1]],
+    [[3], [4], [1, 2]],
   );
-  assert.equal(new Set(groups.map((group) => group.key)).size, 3);
+});
+test("connection mode keeps reused tuples as individual streams", () => {
+  const first = result(1, "203.0.113.10", 0);
+  const second = result(2, "203.0.113.10", 100);
+  second.Stream.Client.Port = first.Stream.Client.Port;
+  const groups = groupChains([first, second], "connection");
+  assert.deepEqual(
+    groups.map((group) => group.streams.map((item) => item.Stream.ID)),
+    [[2], [1]],
+  );
+});
+test("cookie grouping joins matching cookies for at most 1s without exposing them", () => {
+  const streams = [
+    result(1, "203.0.113.10", 0),
+    result(2, "203.0.113.10", 1_000),
+    result(3, "203.0.113.10", 2_001),
+    result(4, "203.0.113.10", 500),
+  ];
+  const keys = new Map([
+    [1, ["sid\u0000secret-a"]],
+    [2, ["sid\u0000secret-a"]],
+    [3, ["sid\u0000secret-a"]],
+    [4, ["sid\u0000secret-b"]],
+  ]);
+  const groups = groupChains(streams, "cookie", 1_000, keys);
+  assert.deepEqual(
+    groups.map((group) => group.streams.map((item) => item.Stream.ID)),
+    [[3], [4], [1, 2]],
+  );
+  assert.ok(groups.every((group) => !group.key.includes("secret")));
+});
+test("extracts request and response cookie identities across captured chunks", () => {
+  const data = stream(
+    "GET / HTTP/1.1\r\nCookie: sid=alpha123; theme=dark\r\n\r\n",
+  );
+  data.Data.push({
+    Direction: 1,
+    Content: btoa(
+      "HTTP/1.1 200 OK\r\nSet-Cookie: auth=beta456; HttpOnly\r\n\r\n",
+    ),
+    Time: new Date(origin).toISOString(),
+  });
+  assert.deepEqual(extractCookieKeys(data).sort(), [
+    "auth\u0000beta456",
+    "sid\u0000alpha123",
+  ]);
 });
 test("reassembles fragmented and pipelined HTTP without corrupting binary body", () => {
   const reqs = parseRequests(

@@ -67,10 +67,21 @@ python3 scripts/ai-monitor.py bundle \
   --no-pcaps
 ```
 
-By default the bundle is NAT-safe: every indexed TCP/UDP stream is a separate
-group and both endpoints, including ports, are recorded in the context. A
-shared NAT address is not treated as an attacker identity. Only when the game
-guarantees unique attacker IPs, enable the old heuristic explicitly:
+By default the bundle uses `client-port`: protocol plus both IP:port endpoints,
+with a new chain after a start gap greater than one second. Different source
+ports behind one masquerade address therefore remain separate. For HTTP session
+correlation use bounded cookie grouping:
+
+```sh
+python3 scripts/ai-monitor.py bundle \
+  --service SERVICE_NAME --since 20m --group-by cookie --no-pcaps
+```
+
+Cookie mode prioritizes session-like names (`session`, `sid`, `auth`, `token`,
+etc.), fingerprints exact name/value pairs with SHA-256 in memory, and never
+writes the captured values to context, manifest, archive names or command-line
+arguments. Streams without usable cookies stay separate. Only when the game
+guarantees unique attacker IPs, enable the broad IP heuristic explicitly:
 
 ```sh
 python3 scripts/ai-monitor.py bundle \
