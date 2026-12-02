@@ -14,8 +14,12 @@ sudo bash scripts/setup.sh
 
 `setup.sh` creates `.env` with separate random web and upload passwords, builds
 both containers, waits for the health check, and verifies the actual Basic Auth
-credentials. Open `http://VULNBOX_IP:6752`, use username `admin`, and take the
-password from `PKAPPA2_USER_PASSWORD` in `.env`.
+credentials. Open `http://VULNBOX_IP:6752` and take the username/password from
+`PKAPPA2_USER_NAME` and `PKAPPA2_USER_PASSWORD` in `.env`.
+
+Port `6752` is the default. If another deployment already owns it, set
+`PKAPPA2_HTTP_PORT=6753` in `.env`; all setup, login checks, capture uploads, and
+the AI CLI use that value.
 
 Do not publish port 6752 directly to the Internet. Prefer the game VPN or an SSH
 tunnel:

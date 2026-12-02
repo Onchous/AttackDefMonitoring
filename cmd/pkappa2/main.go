@@ -76,6 +76,7 @@ var (
 	converterDir = flag.String("converter_dir", "./converters", "Path where converter executables are searched")
 	watchDir     = flag.String("watch_dir", "", "Path where new pcap files are searched and imported")
 
+	userName     = flag.String("user_name", "admin", "HTTP auth username for users")
 	userPassword = flag.String("user_password", "", "HTTP auth password for users")
 	pcapPassword = flag.String("pcap_password", "", "HTTP auth password for pcaps (/upload endpoint)")
 
@@ -100,7 +101,7 @@ func setupRouter(mgr *manager.Manager, stderrRing *ring.Ring, stderrLock *sync.R
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	rUser := r.With(basicAuthMiddleware("admin", *userPassword, "Pkappa2"))
+	rUser := r.With(basicAuthMiddleware(*userName, *userPassword, "Pkappa2"))
 	rPcap := r.With(basicAuthMiddleware("pcap", *pcapPassword, "Pkappa2 PCAP upload"))
 	capture.RegisterRoutes(rUser)
 	farmexport.RegisterRoutes(rUser)

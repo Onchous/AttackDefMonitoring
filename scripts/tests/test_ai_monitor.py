@@ -32,6 +32,11 @@ def result(stream_id, client, start, port=7070):
 
 
 class AIMonitorTests(unittest.TestCase):
+    def test_monitor_client_uses_configured_username(self):
+        client = ai_monitor.MonitorClient("http://127.0.0.1:6753", "custom-user", "secret")
+        encoded = client.headers["Authorization"].removeprefix("Basic ")
+        self.assertEqual(base64.b64decode(encoded), b"custom-user:secret")
+
     def test_parse_dotenv_does_not_execute_values(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / ".env"
