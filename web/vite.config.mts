@@ -52,18 +52,18 @@ export default defineConfig({
     },
   },
   server: {
-    port: 8080,
+    port: 6753,
     proxy: {
       "/api": {
-        target: "http://localhost:8081",
+        target: "http://localhost:6752",
         changeOrigin: true,
       },
       "/upload": {
-        target: "http://localhost:8081",
+        target: "http://localhost:6752",
         changeOrigin: true,
       },
       "/ws": {
-        target: "ws://localhost:8081",
+        target: "ws://localhost:6752",
         ws: true,
         changeOrigin: false,
       },

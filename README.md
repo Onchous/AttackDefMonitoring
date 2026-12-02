@@ -19,7 +19,7 @@
 
 ## Развёртывание на другом хосте
 
-Нужны **Linux**, Git и **Docker Engine с Docker Compose v2**. Сборщик использует
+Нужны **Linux** и **Docker Engine с Docker Compose**. Сборщик использует
 сетевые интерфейсы Linux-хоста. Для захвата через UI запускайте проект на хосте,
 через который проходит трафик отслеживаемых сервисов.
 
@@ -29,28 +29,33 @@ cd AttackDefMonitoring
 sudo bash scripts/setup.sh
 ```
 
-Если Docker доступен вашему пользователю, можно запускать без `sudo`.
-Первый запуск создаёт `.env` с двумя случайными паролями, собирает сервер и
-запускает **оба** контейнера: `pkappa2` и `capture`. Готовые файлы интерфейса
-лежат в `web/dist`, поэтому установка npm-пакетов внутри Docker не нужна.
-Повторный запуск использует существующий `.env`. Пароли и настройки чужого хоста
-не нужны.
+Для переносимого архива сначала распакуйте его и выполните ту же команду
+`sudo bash scripts/setup.sh` в каталоге проекта. Скрипт поддерживает и
+`docker compose`, и `docker-compose`, создаёт `.env` со случайными паролями,
+собирает **оба** контейнера (`pkappa2` и `capture`) и проверяет реальный вход.
+Готовый интерфейс уже находится в `web/dist`, поэтому Node.js на новом хосте не
+нужен. Откройте `http://IP_ХОСТА:6752`; логин — `admin`, пароль находится в
+`PKAPPA2_USER_PASSWORD` в `.env`.
 
-Если рядом существует `../DestructiveFarm/client`, setup автоматически подключает
-его для кнопки **В DestructiveFarm**. Иначе файлы сохраняются в локальном
-`farm_exports`. Путь можно изменить через `DESTRUCTIVE_FARM_CLIENT_DIR` в `.env`.
+Порт намеренно зафиксирован как `0.0.0.0:6752`, чтобы конфигурация была одинаковой
+на любом вулнбоксе. Для удалённого доступа используйте VPN, HTTPS-прокси или SSH
+туннель; Basic Auth нельзя безопасно передавать через открытый интернет.
 
-Откройте `http://IP_ХОСТА:8080`. Логин: `admin`. Пароль веб-интерфейса находится
-в `PKAPPA2_USER_PASSWORD` в локальном `.env`; `PKAPPA2_PCAP_PASSWORD` используется
-сборщиком для загрузки трафика. По умолчанию доступ использует HTTP; для доступа
-через интернет настройте HTTPS-прокси или VPN.
+После изменения паролей пересоздайте контейнеры и проверьте вход:
+
+```sh
+sudo docker compose up -d --build --force-recreate
+scripts/check-login.sh
+```
+
+Если проверка сообщает `Login OK`, а браузер не принимает пароль, откройте адрес
+в приватном окне: браузер сохранил старую HTTP Basic Auth-сессию.
 
 Можно подготовить настройки вручную:
 
 ```sh
 cp .env.example .env
 # Задайте разные пароли PKAPPA2_USER_PASSWORD и PKAPPA2_PCAP_PASSWORD.
-# При необходимости измените PKAPPA2_HTTP_PORT и PKAPPA2_BIND_ADDRESS.
 mkdir -p farm_exports && chmod g+rws farm_exports
 sed -i "s/^PKAPPA2_FARM_EXPORT_GID=.*/PKAPPA2_FARM_EXPORT_GID=$(stat -c '%g' farm_exports)/" .env
 sudo docker compose up -d --build
@@ -59,9 +64,22 @@ sudo docker compose up -d --build
 После изменений интерфейса обновите хранимую сборку командой
 `cd web && npm run build`, затем добавьте изменения `web/dist` в коммит.
 
-В `.env` можно изменить порт веб-интерфейса, например `PKAPPA2_HTTP_PORT=8090`.
-Адрес загрузки сборщика автоматически использует тот же порт. Для HTTPS-прокси
-на этом же хосте можно задать `PKAPPA2_BIND_ADDRESS=127.0.0.1`.
+Данные и очередь захвата хранятся в именованных Docker volumes. Экспортированные
+скрипты находятся в каталоге `DESTRUCTIVE_FARM_CLIENT_DIR`: setup автоматически
+выбирает соседний `../DestructiveFarm/client`, иначе использует `farm_exports`.
+Если мониторинг и ферма находятся на разных хостах, скачайте готовый `.py` из UI
+или перенесите его из `farm_exports` в локальный `DestructiveFarm/client`.
+
+Для анализа свежего трафика из Codex/AI используйте:
+
+```sh
+python3 scripts/ai-monitor.py services
+python3 scripts/ai-monitor.py bundle --service SERVICE --since 20m
+```
+
+Полная инструкция: [docs/AI-MONITORING.md](docs/AI-MONITORING.md). Быстрый игровой
+процесс PoC → exploit → отдельная fix-ветка описан в
+[docs/ATTACK-DEFENSE-RUNBOOK.md](docs/ATTACK-DEFENSE-RUNBOOK.md).
 
 ## Добавление сервиса и автоматический захват
 
@@ -134,8 +152,8 @@ sudo docker compose up -d --build
 
 Если UI сообщает `Capture collector unavailable`, проверьте, что запущены
 оба контейнера, и посмотрите `docker compose logs capture`. Для ошибки загрузки
-проверьте совпадение `PKAPPA2_PCAP_PASSWORD`, свободный веб-порт и доступность
-`http://127.0.0.1:ПОРТ` на хосте. После смены `.env` примените `docker compose up -d`.
+проверьте совпадение `PKAPPA2_PCAP_PASSWORD`, свободный порт `6752` и доступность
+`http://127.0.0.1:6752` на хосте. После смены `.env` примените `docker compose up -d`.
 
 ## Трафик с отдельного вулнбокса
 
@@ -153,7 +171,7 @@ sudo scripts/capturectl.sh remove eth0 7070
 
 CLI требует `tcpdump`, `curl`, `flock`, `ip` и systemd. Он устанавливает копию
 сборщика в `/opt/pkappa2-capture`, а конфигурацию — в `/etc/pkappa2-capture`.
-По умолчанию отправляет pcap на `http://127.0.0.1:8080`; другой адрес задаётся
+По умолчанию отправляет pcap на `http://127.0.0.1:6752`; другой адрес задаётся
 через `UPLOAD_URL` в настройках соответствующей systemd-службы.
 При переносе порта из CLI в UI сначала остановите его старую службу.
 

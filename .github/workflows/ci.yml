@@ -46,8 +46,10 @@ jobs:
           go test ./...
       - name: Test capture agent
         run: python3 -m unittest discover -s capture/tests -v
+      - name: Test AI monitoring bundle logic
+        run: python3 -m unittest discover -s scripts/tests -v
       - name: Check shell scripts
-        run: bash -n scripts/setup.sh scripts/capture.sh scripts/capturectl.sh scripts/capture5001.sh
+        run: bash -n scripts/setup.sh scripts/capture.sh scripts/capturectl.sh scripts/capture5001.sh scripts/check-login.sh
 
   docker:
     name: Deploy and capture on a fresh Linux host

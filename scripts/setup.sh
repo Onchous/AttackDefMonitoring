@@ -3,13 +3,20 @@ set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$ROOT"
-docker compose version >/dev/null
+if docker compose version >/dev/null 2>&1; then
+    COMPOSE=(docker compose)
+elif docker-compose version >/dev/null 2>&1; then
+    COMPOSE=(docker-compose)
+else
+    echo 'Docker Compose is required (docker compose or docker-compose).' >&2
+    exit 1
+fi
 
 FARM_CLIENT_DIR=./farm_exports
 if [[ -d ../DestructiveFarm/client ]]; then
     FARM_CLIENT_DIR=../DestructiveFarm/client
 else
-    mkdir -p -- farm_exports
+    mkdir -p -- "$FARM_CLIENT_DIR"
 fi
 
 if [[ ! -f .env ]]; then
@@ -32,8 +39,6 @@ elif [[ "$FARM_CLIENT_DIR" == ../DestructiveFarm/client ]] && \
     sed -i 's#^DESTRUCTIVE_FARM_CLIENT_DIR=\./farm_exports$#DESTRUCTIVE_FARM_CLIENT_DIR=../DestructiveFarm/client#' .env
 fi
 
-# Give the unprivileged backend the host directory's existing group as a
-# supplementary container group. The setgid bit keeps new files in that group.
 CONFIGURED_FARM_DIR=$(sed -n 's/^DESTRUCTIVE_FARM_CLIENT_DIR=//p' .env | tail -n 1)
 CONFIGURED_FARM_DIR=${CONFIGURED_FARM_DIR%$'\r'}
 CONFIGURED_FARM_DIR=${CONFIGURED_FARM_DIR#\"}
@@ -48,6 +53,7 @@ else
     printf 'PKAPPA2_FARM_EXPORT_GID=%s\n' "$FARM_EXPORT_GID" >> .env
 fi
 
-docker compose config --quiet
-docker compose up -d --build
-echo 'Monitoring started. Web port and login password are in .env; username: admin.'
+"${COMPOSE[@]}" config --quiet
+"${COMPOSE[@]}" up -d --build
+"$ROOT/scripts/check-login.sh"
+echo 'Monitoring started at http://HOST_IP:6752; username: admin; password is in .env.'

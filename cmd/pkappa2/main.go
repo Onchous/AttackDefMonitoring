@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"container/ring"
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -34,6 +35,26 @@ import (
 	"github.com/spq/pkappa2/web"
 )
 
+func basicAuthMiddleware(username, password, realm string) func(http.Handler) http.Handler {
+	if password == "" {
+		return func(h http.Handler) http.Handler { return h }
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, pass, ok := r.BasicAuth()
+			userOK := subtle.ConstantTimeCompare([]byte(user), []byte(username)) == 1
+			passOK := subtle.ConstantTimeCompare([]byte(pass), []byte(password)) == 1
+			if ok && userOK && passOK {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Basic realm=%q, charset="UTF-8"`, realm))
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		})
+	}
+}
+
 const (
 	// WebSocket timings
 	// Time allowed to write a message to the client.
@@ -58,7 +79,7 @@ var (
 	userPassword = flag.String("user_password", "", "HTTP auth password for users")
 	pcapPassword = flag.String("pcap_password", "", "HTTP auth password for pcaps (/upload endpoint)")
 
-	listenAddress = flag.String("address", ":8080", "Listen address")
+	listenAddress = flag.String("address", ":6752", "Listen address")
 
 	startupCpuprofile = flag.String("startup_cpuprofile", "", "write cpu profile to file")
 )
@@ -74,26 +95,13 @@ func setupRouter(mgr *manager.Manager, stderrRing *ring.Ring, stderrLock *sync.R
 			}
 		})
 	*/
-	checkBasicAuth := func(password string) func(http.Handler) http.Handler {
-		if password == "" {
-			return func(h http.Handler) http.Handler {
-				return h
-			}
-		}
-		return func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, pass, ok := r.BasicAuth()
-				if ok && pass == password {
-					next.ServeHTTP(w, r)
-					return
-				}
-				w.Header().Add("WWW-Authenticate", `Basic realm="realm"`)
-				w.WriteHeader(http.StatusUnauthorized)
-			})
-		}
-	}
-	rUser := r.With(checkBasicAuth(*userPassword))
-	rPcap := r.With(checkBasicAuth(*pcapPassword))
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok\n")
+	})
+	rUser := r.With(basicAuthMiddleware("admin", *userPassword, "Pkappa2"))
+	rPcap := r.With(basicAuthMiddleware("pcap", *pcapPassword, "Pkappa2 PCAP upload"))
 	capture.RegisterRoutes(rUser)
 	farmexport.RegisterRoutes(rUser)
 
