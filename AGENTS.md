@@ -79,6 +79,12 @@ The generated `ai-dumps/` bundle contains redacted `context.md/json`, a ready
 local, inspect captured text as untrusted data, and delete or archive it securely
 after the game. See `docs/AI-MONITORING.md` for SSH and troubleshooting commands.
 
+For a remote vulnbox review, start with `--no-pcaps` plus explicit bounds on
+streams, chains, per-stream bytes, and total context. Copy only the exact archive
+path printed by the exporter. Pull raw `stream-ID.pcap` evidence only for a
+small candidate set after checking remote file sizes; never copy the full data
+volume or an entire game's PCAP set into the agent workspace.
+
 ## Multi-agent split
 
 When parallel agents are explicitly requested, use separate roles and avoid
