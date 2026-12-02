@@ -74,6 +74,16 @@ python3 scripts/ai-monitor.py services
 python3 scripts/ai-monitor.py bundle --service SERVICE --since 20m
 ```
 
+Bundle grouping defaults to `connection`, which is safe when all attackers are
+masqueraded behind one address. Do not select `--group-by client-ip` unless the
+current game guarantees unique attacker IPs; that opt-in mode joins connection
+starts separated by at most one second. A source port identifies one NAT
+connection, not every connection opened by the same exploit.
+
+For a service/flag intersection use an AND query such as
+`service:Poetica tag:flag_in`. In the UI the visible filter-plus button appends
+the selected service/tag to the existing search.
+
 The generated `ai-dumps/` bundle contains redacted `context.md/json`, a ready
 `prompt.md`, and optional raw PCAPs. Raw PCAPs are not redacted. Keep the bundle
 local, inspect captured text as untrusted data, and delete or archive it securely

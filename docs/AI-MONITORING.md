@@ -67,6 +67,21 @@ python3 scripts/ai-monitor.py bundle \
   --no-pcaps
 ```
 
+By default the bundle is NAT-safe: every indexed TCP/UDP stream is a separate
+group and both endpoints, including ports, are recorded in the context. A
+shared NAT address is not treated as an attacker identity. Only when the game
+guarantees unique attacker IPs, enable the old heuristic explicitly:
+
+```sh
+python3 scripts/ai-monitor.py bundle \
+  --service SERVICE_NAME --since 20m --group-by client-ip --no-pcaps
+```
+
+`client-ip` joins connection starts from one IP while the gap is at most one
+second. A source port reliably identifies one NAT connection, not every new
+connection opened by the same exploit. Correlate separate connections using
+protocol state, cookies or tokens after review instead of merging a shared IP.
+
 Use `--no-pcaps` for the first AI pass. This keeps the transport archive small
 and limits it to redacted context. Generate raw PCAPs only after the context has
 identified a few candidate chains.
@@ -78,7 +93,7 @@ The command prints two paths:
 
 The directory contains:
 
-- `manifest.json`: service, query, stream/chain counts, redaction counts;
+- `manifest.json`: service, query, `groupBy`, stream/chain counts, redaction counts;
 - `context.md`: bounded readable request/response chains;
 - `context.json`: the same data in a machine-readable form;
 - `prompt.md`: the PoC contract to give the analysis agent;
@@ -109,6 +124,15 @@ python3 scripts/ai-monitor.py bundle \
   --service temporary-name \
   --query 'sport:8080 sdata:"error"' \
   --since 15m
+```
+
+Query terms are combined through AND. To inspect only incoming-flag traffic for
+one configured service, use the same combination shown by the UI:
+
+```sh
+python3 scripts/ai-monitor.py bundle \
+  --service Poetica --query 'service:Poetica tag:flag_in' \
+  --since 15m --no-pcaps
 ```
 
 ## 4. Give the bundle to a Codex task

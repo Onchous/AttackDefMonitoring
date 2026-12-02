@@ -12,6 +12,8 @@ else
     exit 1
 fi
 
+"$ROOT/scripts/preflight.sh"
+
 FARM_CLIENT_DIR=./farm_exports
 if [[ -d ../DestructiveFarm/client ]]; then
     FARM_CLIENT_DIR=../DestructiveFarm/client

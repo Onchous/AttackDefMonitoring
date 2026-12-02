@@ -1,19 +1,64 @@
 import type { Result, StreamData } from "@/apiClient";
 
 export type Chain = {
+  key: string;
   client: string;
   streams: Result[];
   start: number;
   end: number;
 };
-export function groupChains(results: Result[], gap = 1000): Chain[] {
-  const chains: Chain[] = [];
-  const latest = new Map<string, Chain & { lastStart: number }>();
-  for (const result of [...results].sort(
+
+export type ChainGrouping = "connection" | "client-ip";
+
+function connectionKey(stream: Result["Stream"]): string {
+  return [
+    stream.Protocol,
+    stream.Client.Host,
+    stream.Client.Port,
+    stream.Server.Host,
+    stream.Server.Port,
+  ].join("\u0000");
+}
+
+/**
+ * Group captured streams for review.
+ *
+ * `connection` is deliberately the default: every indexed TCP/UDP stream is
+ * an independent session. This is safe when all attackers share a masquerade
+ * address because an IP-only heuristic cannot identify the original client.
+ *
+ * `client-ip` is an explicit heuristic for non-NAT games. It joins connection
+ * starts from the same client IP while the gap between starts is <= `gap`.
+ */
+export function groupChains(
+  results: Result[],
+  grouping: ChainGrouping = "connection",
+  gap = 1000,
+): Chain[] {
+  const ordered = [...results].sort(
     (a, b) =>
       Date.parse(a.Stream.FirstPacket) - Date.parse(b.Stream.FirstPacket) ||
       a.Stream.ID - b.Stream.ID,
-  )) {
+  );
+
+  if (grouping === "connection") {
+    return ordered
+      .map((result) => {
+        const stream = result.Stream;
+        return {
+          key: `${connectionKey(stream)}\u0000${stream.ID}`,
+          client: stream.Client.Host,
+          streams: [result],
+          start: Date.parse(stream.FirstPacket),
+          end: Date.parse(stream.LastPacket),
+        };
+      })
+      .sort((a, b) => b.start - a.start);
+  }
+
+  const chains: Chain[] = [];
+  const latest = new Map<string, Chain & { lastStart: number }>();
+  for (const result of ordered) {
     const stream = result.Stream;
     const start = Date.parse(stream.FirstPacket);
     const end = Date.parse(stream.LastPacket);
@@ -21,6 +66,7 @@ export function groupChains(results: Result[], gap = 1000): Chain[] {
     let chain = latest.get(key);
     if (!chain || start - chain.lastStart > gap) {
       chain = {
+        key: `client-ip\u0000${key}\u0000${stream.ID}`,
         client: stream.Client.Host,
         streams: [],
         start,

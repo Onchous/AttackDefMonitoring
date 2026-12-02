@@ -63,12 +63,15 @@ const stream = (raw, id = 1, start = 0) => ({
   ActiveConverter: "",
 });
 test("same-IP chains include exact 1s gaps, isolate IPs and split longer gaps", () => {
-  const groups = groupChains([
-    result(4, "a", 2001),
-    result(2, "a", 1000),
-    result(1, "a", 0),
-    result(3, "b", 500),
-  ]);
+  const groups = groupChains(
+    [
+      result(4, "a", 2001),
+      result(2, "a", 1000),
+      result(1, "a", 0),
+      result(3, "b", 500),
+    ],
+    "client-ip",
+  );
   assert.deepEqual(
     groups.map((g) => g.streams.map((s) => s.Stream.ID)),
     [[4], [3], [1, 2]],
@@ -86,11 +89,25 @@ test("same client IP spans service ports and a long connection cannot bridge a s
   otherPort.Stream.Server.Port = 8080;
   const later = result(3, "10.0.0.1", 2_000);
 
-  const groups = groupChains([later, otherPort, long]);
+  const groups = groupChains([later, otherPort, long], "client-ip");
   assert.deepEqual(
     groups.map((group) => group.streams.map((item) => item.Stream.ID)),
     [[3], [1, 2]],
   );
+});
+test("NAT-safe grouping keeps every captured connection separate by default", () => {
+  const first = result(1, "203.0.113.10", 0);
+  const second = result(2, "203.0.113.10", 100);
+  const third = result(3, "203.0.113.10", 200);
+  second.Stream.Client.Port = first.Stream.Client.Port;
+  third.Stream.Server.Port = 8080;
+
+  const groups = groupChains([first, second, third]);
+  assert.deepEqual(
+    groups.map((group) => group.streams.map((item) => item.Stream.ID)),
+    [[3], [2], [1]],
+  );
+  assert.equal(new Set(groups.map((group) => group.key)).size, 3);
 });
 test("reassembles fragmented and pipelined HTTP without corrupting binary body", () => {
   const reqs = parseRequests(

@@ -49,13 +49,15 @@ jobs:
       - name: Test AI monitoring bundle logic
         run: python3 -m unittest discover -s scripts/tests -v
       - name: Check shell scripts
-        run: bash -n scripts/setup.sh scripts/capture.sh scripts/capturectl.sh scripts/capture5001.sh scripts/check-login.sh
+        run: bash -n scripts/setup.sh scripts/preflight.sh scripts/capture.sh scripts/capturectl.sh scripts/capture5001.sh scripts/check-login.sh
 
   docker:
     name: Deploy and capture on a fresh Linux host
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Check portable host prerequisites
+        run: bash scripts/preflight.sh
       - name: Build and start both containers
         run: bash scripts/setup.sh
       - name: Verify adding a service and capturing traffic

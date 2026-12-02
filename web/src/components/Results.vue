@@ -3,8 +3,13 @@
     <ToolBar>
       <v-btn
         :variant="chainView ? 'tonal' : 'text'"
+        :title="
+          chainView
+            ? 'Переключить на отдельные NAT-safe соединения'
+            : 'Объединить соединения одного IP с окном 1 секунда'
+        "
         @click="chainView = !chainView"
-        >{{ chainView ? "По соединениям" : "Цепочки · 1 сек" }}</v-btn
+        >{{ chainView ? "Режим: IP · 1 сек" : "Режим: NAT-safe" }}</v-btn
       >
       <v-tooltip location="bottom">
         <template #activator="{ props }">
@@ -352,7 +357,9 @@ import {
 import { getContrastTextColor } from "@/lib/colors";
 import prettyBytes from "pretty-bytes";
 
-const chainView = ref(true);
+// Individual indexed connections are the safe default when attackers share a
+// masquerade address. IP bursts remain available as an explicit heuristic.
+const chainView = ref(false);
 const store = useRootStore();
 const route = useRoute();
 const router = useRouter();

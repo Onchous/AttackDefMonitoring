@@ -3,7 +3,7 @@ import APIClient, {
   type Stream,
   type StreamData,
 } from "@/apiClient";
-import { groupChains } from "./chains";
+import { groupChains, type ChainGrouping } from "./chains";
 const MAX_PAGES = 50;
 const MAX_CHAIN_WINDOWS = 20;
 
@@ -27,7 +27,12 @@ export async function clientStreams(stream: Stream): Promise<Result[]> {
  * Follow a one-second client-IP chain across the edges of each bounded search
  * window. Endpoint windows are fetched until both sides end at a real gap.
  */
-export async function completeChainStreams(stream: Stream): Promise<Result[]> {
+export async function completeChainStreams(
+  stream: Stream,
+  grouping: ChainGrouping = "connection",
+): Promise<Result[]> {
+  if (grouping === "connection") return [{ Stream: stream, Tags: [] }];
+
   const merged = new Map<number, Result>();
   const fetchedAnchors = new Set<number>();
   let anchors: Stream[] = [stream];
@@ -43,8 +48,9 @@ export async function completeChainStreams(stream: Stream): Promise<Result[]> {
     if (!merged.has(stream.ID))
       merged.set(stream.ID, { Stream: stream, Tags: [] });
 
-    const chain = groupChains([...merged.values()]).find((candidate) =>
-      candidate.streams.some((result) => result.Stream.ID === stream.ID),
+    const chain = groupChains([...merged.values()], grouping).find(
+      (candidate) =>
+        candidate.streams.some((result) => result.Stream.ID === stream.ID),
     );
     if (!chain) throw new Error("Цепочка не найдена; обновите результаты");
 
@@ -62,11 +68,16 @@ export async function completeChainStreams(stream: Stream): Promise<Result[]> {
   throw new Error("Цепочка не найдена; обновите результаты");
 }
 
-export async function loadChain(seed: StreamData): Promise<StreamData[]> {
-  const results = await completeChainStreams(seed.Stream);
+export async function loadChain(
+  seed: StreamData,
+  grouping: ChainGrouping = "connection",
+): Promise<StreamData[]> {
+  if (grouping === "connection") return [seed];
+
+  const results = await completeChainStreams(seed.Stream, grouping);
   if (!results.some((item) => item.Stream.ID === seed.Stream.ID))
     results.push({ Stream: seed.Stream, Tags: seed.Tags });
-  const groups = groupChains(results);
+  const groups = groupChains(results, grouping);
   const chain = groups.find((c) =>
     c.streams.some((s) => s.Stream.ID === seed.Stream.ID),
   );

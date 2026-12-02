@@ -68,16 +68,33 @@ class AIMonitorTests(unittest.TestCase):
         self.assertEqual(name, "API")
         self.assertEqual(query, "sport:7070,8080")
 
-    def test_chains_include_exact_one_second_and_isolate_clients(self):
+    def test_client_ip_chains_include_exact_one_second_and_isolate_clients(self):
         streams = [
             result(1, "10.0.0.1", "2026-12-02T10:00:00Z"),
             result(2, "10.0.0.2", "2026-12-02T10:00:00.500Z"),
             result(3, "10.0.0.1", "2026-12-02T10:00:01Z"),
             result(4, "10.0.0.1", "2026-12-02T10:00:02.001Z"),
         ]
-        chains = ai_monitor.group_chains(streams)
+        chains = ai_monitor.group_chains(streams, "client-ip")
         ids = sorted(sorted(item["Stream"]["ID"] for item in chain) for chain in chains)
         self.assertEqual(ids, [[1, 3], [2], [4]])
+
+    def test_default_grouping_keeps_shared_nat_connections_separate(self):
+        streams = [
+            result(1, "203.0.113.10", "2026-12-02T10:00:00Z"),
+            result(2, "203.0.113.10", "2026-12-02T10:00:00.100Z"),
+            result(3, "203.0.113.10", "2026-12-02T10:00:00.200Z", port=8080),
+        ]
+        streams[1]["Stream"]["Client"]["Port"] = 54321
+        chains = ai_monitor.group_chains(streams)
+        self.assertEqual(
+            [chain[0]["Stream"]["ID"] for chain in chains],
+            [3, 2, 1],
+        )
+        self.assertNotEqual(
+            ai_monitor.connection_key(streams[0]),
+            ai_monitor.connection_key(streams[1]),
+        )
 
     def test_redaction_removes_flags_and_authentication(self):
         raw = (
@@ -145,6 +162,7 @@ class AIMonitorTests(unittest.TestCase):
                 max_pages=1,
                 max_streams=10,
                 max_chains=5,
+                group_by="connection",
                 max_stream_bytes=4096,
                 max_context_bytes=8192,
                 converter="auto",
@@ -161,6 +179,8 @@ class AIMonitorTests(unittest.TestCase):
             self.assertEqual((bundle / "pcaps" / "stream-7.pcap").read_bytes(), b"raw-pcap-with-private-data")
             self.assertEqual((bundle / "context.md").stat().st_mode & 0o777, 0o600)
             self.assertTrue(bundle.with_suffix(".tar.gz").is_file())
+            manifest = (bundle / "manifest.json").read_text(encoding="utf-8")
+            self.assertIn('"groupBy": "connection"', manifest)
 
 
 if __name__ == "__main__":

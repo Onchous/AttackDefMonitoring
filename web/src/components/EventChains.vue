@@ -16,7 +16,7 @@
     <tbody>
       <tr
         v-for="chain in chains"
-        :key="`${chain.client}-${chain.start}`"
+        :key="chain.key"
         class="chain-row"
         :class="{
           selected: chain.streams.some(
@@ -110,7 +110,7 @@ const route = useRoute();
 const router = useRouter();
 const store = useRootStore();
 const chains = computed(() => {
-  return groupChains(props.results);
+  return groupChains(props.results, "client-ip");
 });
 
 type CountCacheEntry = {
@@ -180,10 +180,10 @@ function cacheCount(ids: number[], count: number, exact: boolean, ttl: number) {
 async function resolveCount(task: CountTask) {
   const seedID = task.seed.Stream.ID;
   try {
-    const results = await completeChainStreams(task.seed.Stream);
+    const results = await completeChainStreams(task.seed.Stream, "client-ip");
     if (!results.some((result) => result.Stream.ID === seedID))
       results.push(task.seed);
-    const fullChain = groupChains(results).find((chain) =>
+    const fullChain = groupChains(results, "client-ip").find((chain) =>
       chain.streams.some((result) => result.Stream.ID === seedID),
     );
     if (!fullChain) throw new Error("Chain not found");
@@ -265,7 +265,7 @@ function open(chain: Chain) {
   void router.push({
     name: "stream",
     params: { streamId: chain.streams[0].Stream.ID },
-    query: { ...route.query, chain: "1" },
+    query: { ...route.query, chain: "1", chainBy: "client-ip" },
   });
 }
 </script>

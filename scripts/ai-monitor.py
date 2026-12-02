@@ -271,10 +271,42 @@ def stream_time(result: dict[str, Any], field: str = "FirstPacket") -> dt.dateti
     return parse_timestamp(str(result["Stream"][field]))
 
 
-def group_chains(results: Iterable[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+def connection_key(result: dict[str, Any]) -> tuple[str, str, int, str, int]:
+    stream = result["Stream"]
+    return (
+        str(stream.get("Protocol", "")),
+        str(stream["Client"]["Host"]),
+        int(stream["Client"]["Port"]),
+        str(stream["Server"]["Host"]),
+        int(stream["Server"]["Port"]),
+    )
+
+
+def endpoint_label(endpoint: dict[str, Any]) -> str:
+    host = str(endpoint["Host"])
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{host}:{int(endpoint['Port'])}"
+
+
+def group_chains(
+    results: Iterable[dict[str, Any]], grouping: str = "connection"
+) -> list[list[dict[str, Any]]]:
+    """Group streams without mistaking a shared NAT address for an attacker.
+
+    Every indexed TCP/UDP stream is a separate connection by default. The
+    client-IP/one-second heuristic is retained only as an explicit opt-in for
+    games where client addresses are known to be unique.
+    """
+    if grouping not in {"connection", "client-ip"}:
+        raise ValueError(f"unsupported grouping: {grouping}")
+
     chains: list[list[dict[str, Any]]] = []
     latest: dict[str, list[dict[str, Any]]] = {}
     ordered = sorted(results, key=lambda item: (stream_time(item), int(item["Stream"]["ID"])))
+    if grouping == "connection":
+        return [[item] for item in reversed(ordered)]
+
     for result in ordered:
         client = str(result["Stream"]["Client"]["Host"])
         current = latest.get(client)
@@ -370,6 +402,7 @@ def context_markdown(bundle: dict[str, Any]) -> str:
         "",
         f"Generated: `{bundle['generatedAt']}`",
         f"Search: `{bundle['query']}`",
+        f"Grouping: `{bundle['groupBy']}`",
         f"Window starts: `{bundle['since']}`",
         "",
         "> Flag values and common authentication secrets are redacted. Raw PCAP files are not redacted.",
@@ -378,7 +411,7 @@ def context_markdown(bundle: dict[str, Any]) -> str:
     for index, chain in enumerate(bundle["chains"], 1):
         lines.extend(
             [
-                f"## Chain {index}: {chain['client']}",
+                f"## Chain {index}: {chain['client']} -> {chain['server']}",
                 "",
                 f"Streams: `{', '.join(map(str, chain['streamIds']))}`",
                 "",
@@ -443,7 +476,8 @@ def create_bundle(args: argparse.Namespace, client: MonitorClient) -> Path:
     if not results:
         raise MonitorError(f"No streams matched {query!r} in the requested time window")
 
-    chains = group_chains(results)[: args.max_chains]
+    grouping = getattr(args, "group_by", "connection")
+    chains = group_chains(results, grouping)[: args.max_chains]
     selected = [item for chain in chains for item in chain]
     converter_query = urllib.parse.urlencode({"converter": args.converter})
 
@@ -489,7 +523,9 @@ def create_bundle(args: argparse.Namespace, client: MonitorClient) -> Path:
         first = chain[0]["Stream"]
         rendered_chains.append(
             {
-                "client": str(first["Client"]["Host"]),
+                "client": endpoint_label(first["Client"]),
+                "server": endpoint_label(first["Server"]),
+                "groupBy": grouping,
                 "streamIds": [int(item["Stream"]["ID"]) for item in chain],
                 "streams": rendered_streams,
             }
@@ -500,6 +536,7 @@ def create_bundle(args: argparse.Namespace, client: MonitorClient) -> Path:
         "generatedAt": now.isoformat(),
         "service": service,
         "query": query,
+        "groupBy": grouping,
         "since": since.isoformat(),
         "rawPcapsIncluded": not args.no_pcaps,
         "redactions": {
@@ -519,6 +556,7 @@ def create_bundle(args: argparse.Namespace, client: MonitorClient) -> Path:
         "generatedAt": now.isoformat(),
         "service": service,
         "query": query,
+        "groupBy": grouping,
         "chainCount": len(rendered_chains),
         "streamCount": len(selected),
         "rawPcapsIncluded": not args.no_pcaps,
@@ -576,6 +614,15 @@ def build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--max-pages", type=int, default=20)
     bundle.add_argument("--max-streams", type=int, default=80)
     bundle.add_argument("--max-chains", type=int, default=10)
+    bundle.add_argument(
+        "--group-by",
+        choices=("connection", "client-ip"),
+        default="connection",
+        help=(
+            "connection is NAT-safe (default); client-ip joins starts from the same "
+            "IP with gaps of at most one second"
+        ),
+    )
     bundle.add_argument("--max-stream-bytes", type=int, default=128 * 1024)
     bundle.add_argument("--max-context-bytes", type=int, default=1024 * 1024)
     bundle.add_argument("--converter", default="auto")

@@ -99,6 +99,27 @@
               <div class="tagButtonCorner"></div>
             </template>
             <template #append>
+              <v-btn
+                icon
+                size="x-small"
+                variant="text"
+                :aria-label="
+                  inQuery(tag.Name)
+                    ? 'Убрать фильтр из текущего поиска'
+                    : 'Добавить фильтр к текущему поиску через AND'
+                "
+                :title="
+                  inQuery(tag.Name)
+                    ? 'Убрать из текущего поиска'
+                    : 'AND: добавить к текущему поиску'
+                "
+                :style="{ color: getContrastTextColor(tag.Color) }"
+                @click.stop.prevent="appendOrRemoveFilter(tag.Name)"
+              >
+                <v-icon size="small"
+                  >mdi-filter-{{ inQuery(tag.Name) ? "minus" : "plus" }}</v-icon
+                >
+              </v-btn>
               <v-menu location="bottom left" open-on-hover>
                 <template #activator="{ isActive, props }">
                   <v-list-item-action v-bind="props">

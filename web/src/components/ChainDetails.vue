@@ -201,6 +201,7 @@ import { loadChain } from "@/lib/chainLoader";
 import {
   parseRequests,
   pythonReplayDetailed,
+  type ChainGrouping,
   type ReplaySkip,
 } from "@/lib/chains";
 import AiExploitDialog from "./AiExploitDialog.vue";
@@ -235,6 +236,10 @@ const aiDialog = ref(false);
 const copyArea = ref<HTMLTextAreaElement | null>(null);
 let generation = 0;
 
+const chainGrouping = computed<ChainGrouping>(() =>
+  route.query.chainBy === "client-ip" ? "client-ip" : "connection",
+);
+
 const selectedData = computed(() => {
   const ids = new Set(selectedIds.value);
   return data.value.filter((item) => ids.has(item.Stream.ID));
@@ -257,7 +262,7 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => props.stream.Stream.ID,
+  () => [props.stream.Stream.ID, chainGrouping.value] as const,
   async () => {
     const current = ++generation;
     loading.value = true;
@@ -266,7 +271,7 @@ watch(
     selectedIds.value = [];
     code.value = "";
     try {
-      const loaded = await loadChain(props.stream);
+      const loaded = await loadChain(props.stream, chainGrouping.value);
       if (generation === current) {
         data.value = loaded;
         selectAll();
