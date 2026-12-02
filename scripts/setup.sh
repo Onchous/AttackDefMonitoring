@@ -39,6 +39,19 @@ elif [[ "$FARM_CLIENT_DIR" == ../DestructiveFarm/client ]] && \
     sed -i 's#^DESTRUCTIVE_FARM_CLIENT_DIR=\./farm_exports$#DESTRUCTIVE_FARM_CLIENT_DIR=../DestructiveFarm/client#' .env
 fi
 
+# setup.sh is normally invoked with sudo, but the unprivileged SSH/Codex user
+# must be able to run scripts/ai-monitor.py without sudo. Keep the dotenv file
+# private and return it to the invoking user. Root automation without
+# SUDO_UID/SUDO_GID keeps root ownership.
+chmod 600 .env
+if [[ -n "${SUDO_UID:-}" && -n "${SUDO_GID:-}" ]]; then
+    [[ "$SUDO_UID" =~ ^[0-9]+$ && "$SUDO_GID" =~ ^[0-9]+$ ]] || {
+        echo 'Invalid SUDO_UID/SUDO_GID' >&2
+        exit 1
+    }
+    chown "$SUDO_UID:$SUDO_GID" .env
+fi
+
 CONFIGURED_FARM_DIR=$(sed -n 's/^DESTRUCTIVE_FARM_CLIENT_DIR=//p' .env | tail -n 1)
 CONFIGURED_FARM_DIR=${CONFIGURED_FARM_DIR%$'\r'}
 CONFIGURED_FARM_DIR=${CONFIGURED_FARM_DIR#\"}
@@ -56,4 +69,10 @@ fi
 "${COMPOSE[@]}" config --quiet
 "${COMPOSE[@]}" up -d --build
 "$ROOT/scripts/check-login.sh"
-echo 'Monitoring started at http://HOST_IP:6752; username: admin; password is in .env.'
+HTTP_PORT=$(sed -n 's/^PKAPPA2_HTTP_PORT=//p' .env | tail -n 1)
+HTTP_PORT=${HTTP_PORT%$'\r'}
+HTTP_PORT=${HTTP_PORT:-6752}
+USER_NAME=$(sed -n 's/^PKAPPA2_USER_NAME=//p' .env | tail -n 1)
+USER_NAME=${USER_NAME%$'\r'}
+USER_NAME=${USER_NAME:-admin}
+echo "Monitoring started at http://HOST_IP:$HTTP_PORT; username: $USER_NAME; password is in .env."

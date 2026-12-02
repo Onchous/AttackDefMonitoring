@@ -9,7 +9,8 @@ sudo bash scripts/setup.sh
 ```
 
 Команда запускает Pkappa2 и сборщик `capture`. Обновите вкладку
-`http://IP_ХОСТА:6752`. Логин `admin`, пароль из `PKAPPA2_USER_PASSWORD` в `.env`.
+`http://IP_ХОСТА:ПОРТ`. Username, порт и пароль берутся из
+`PKAPPA2_USER_NAME`, `PKAPPA2_HTTP_PORT` и `PKAPPA2_USER_PASSWORD` в `.env`.
 Для уже развёрнутой версии выполните `sudo docker compose up -d --build`
 и обновите страницу через Ctrl+Shift+R.
 Важно запустить оба сервиса: команда с одним аргументом `pkappa2` не запускает
