@@ -146,10 +146,10 @@ def secure_write(path: Path, payload: bytes) -> None:
 
 
 class MonitorClient:
-    def __init__(self, base_url: str, password: str, timeout: int = DEFAULT_TIMEOUT):
+    def __init__(self, base_url: str, username: str, password: str, timeout: int = DEFAULT_TIMEOUT):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
-        credential = base64.b64encode(f"admin:{password}".encode()).decode()
+        credential = base64.b64encode(f"{username}:{password}".encode()).decode()
         self.headers = {
             "Authorization": f"Basic {credential}",
             "User-Agent": "pkappa2-ai-monitor/1",
@@ -544,11 +544,14 @@ def create_bundle(args: argparse.Namespace, client: MonitorClient) -> Path:
     return bundle_dir
 
 
-def credentials(args: argparse.Namespace) -> tuple[str, str]:
+def credentials(args: argparse.Namespace) -> tuple[str, str, str]:
     env_values = parse_dotenv(Path(args.env_file).expanduser())
-    base_url = args.url or os.environ.get("PKAPPA2_AI_URL") or env_values.get("PKAPPA2_AI_URL") or DEFAULT_URL
+    port = os.environ.get("PKAPPA2_HTTP_PORT") or env_values.get("PKAPPA2_HTTP_PORT") or "6752"
+    local_url = f"http://127.0.0.1:{port}"
+    base_url = args.url or os.environ.get("PKAPPA2_AI_URL") or env_values.get("PKAPPA2_AI_URL") or local_url
+    username = os.environ.get("PKAPPA2_USER_NAME") or env_values.get("PKAPPA2_USER_NAME") or "admin"
     password = os.environ.get(args.password_env) or env_values.get(args.password_env, "")
-    return base_url, password
+    return base_url, username, password
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -585,8 +588,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        base_url, password = credentials(args)
-        client = MonitorClient(base_url, password, timeout=args.timeout)
+        base_url, username, password = credentials(args)
+        client = MonitorClient(base_url, username, password, timeout=args.timeout)
         if args.command == "services":
             items = list_services(
                 client.json("GET", "/api/tags"),

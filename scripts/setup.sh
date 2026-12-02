@@ -56,4 +56,10 @@ fi
 "${COMPOSE[@]}" config --quiet
 "${COMPOSE[@]}" up -d --build
 "$ROOT/scripts/check-login.sh"
-echo 'Monitoring started at http://HOST_IP:6752; username: admin; password is in .env.'
+HTTP_PORT=$(sed -n 's/^PKAPPA2_HTTP_PORT=//p' .env | tail -n 1)
+HTTP_PORT=${HTTP_PORT%$'\r'}
+HTTP_PORT=${HTTP_PORT:-6752}
+USER_NAME=$(sed -n 's/^PKAPPA2_USER_NAME=//p' .env | tail -n 1)
+USER_NAME=${USER_NAME%$'\r'}
+USER_NAME=${USER_NAME:-admin}
+echo "Monitoring started at http://HOST_IP:$HTTP_PORT; username: $USER_NAME; password is in .env."

@@ -19,9 +19,9 @@ def main():
         for line in Path(".env").read_text().splitlines()
         if line and not line.startswith("#") and "=" in line
     )
-    base = "http://127.0.0.1:6752"
+    base = "http://127.0.0.1:" + config.get("PKAPPA2_HTTP_PORT", "6752")
     auth = base64.b64encode(
-        ("admin:" + config["PKAPPA2_USER_PASSWORD"]).encode()
+        (config.get("PKAPPA2_USER_NAME", "admin") + ":" + config["PKAPPA2_USER_PASSWORD"]).encode()
     ).decode()
 
     def api(path, method="GET", payload=None):

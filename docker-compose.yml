@@ -3,9 +3,9 @@ services:
     build:
       context: .
     ports:
-      # The public endpoint is intentionally fixed so the same archive behaves
-      # identically on every host. There is no secondary/internal web port.
-      - "0.0.0.0:6752:6752"
+      # Only the host side is configurable; pkappa2 always listens on 6752 in
+      # the container. This permits a test copy beside an existing deployment.
+      - "${PKAPPA2_BIND_ADDRESS:-0.0.0.0}:${PKAPPA2_HTTP_PORT:-6752}:6752"
     volumes:
       - pkappa2-data:/data
       - ./converters:/app/converters
@@ -20,6 +20,7 @@ services:
       PKAPPA2_BASE_DIR: /data
       PKAPPA2_WATCH_DIR: /pcaps_in
       PKAPPA2_ADDRESS: ":6752"
+      PKAPPA2_USER_NAME: "${PKAPPA2_USER_NAME:-admin}"
       PKAPPA2_USER_PASSWORD: "${PKAPPA2_USER_PASSWORD:-}"
       PKAPPA2_PCAP_PASSWORD: "${PKAPPA2_PCAP_PASSWORD:-}"
       PKAPPA2_FARM_EXPORT_DIR: /farm-exports
@@ -49,8 +50,8 @@ services:
       - capture-state:/state
     environment:
       # capture uses the host network in order to see the vulnbox interfaces.
-      # It reaches pkappa2 through the host's fixed published port.
-      UPLOAD_URL: http://127.0.0.1:6752
+      # It reaches pkappa2 through the selected host-side published port.
+      UPLOAD_URL: "http://127.0.0.1:${PKAPPA2_HTTP_PORT:-6752}"
       PKAPPA2_PCAP_PASSWORD: "${PKAPPA2_PCAP_PASSWORD:-}"
     restart: unless-stopped
     depends_on:
