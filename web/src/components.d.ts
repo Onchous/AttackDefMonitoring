@@ -15,6 +15,7 @@ declare module 'vue' {
     Base: typeof import('./components/Base.vue')['default']
     CaptureStatus: typeof import('./components/CaptureStatus.vue')['default']
     ChainDetails: typeof import('./components/ChainDetails.vue')['default']
+    Cleanup: typeof import('./components/Cleanup.vue')['default']
     ConverterResetDialog: typeof import('./components/ConverterResetDialog.vue')['default']
     Converters: typeof import('./components/Converters.vue')['default']
     CTFWizardDialog: typeof import('./components/CTFWizardDialog.vue')['default']

@@ -5,6 +5,7 @@ import (
 	"container/ring"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -34,6 +35,15 @@ import (
 	"github.com/spq/pkappa2/internal/tools"
 	"github.com/spq/pkappa2/web"
 )
+
+func cleanupRetention(minutes int) (time.Duration, error) {
+	switch minutes {
+	case 15, 60, 120:
+		return time.Duration(minutes) * time.Minute, nil
+	default:
+		return 0, errors.New("retention must be 15, 60, or 120 minutes")
+	}
+}
 
 func basicAuthMiddleware(username, password, realm string) func(http.Handler) http.Handler {
 	if password == "" {
@@ -197,6 +207,54 @@ func setupRouter(mgr *manager.Manager, stderrRing *ring.Ring, stderrLock *sync.R
 		w.Header().Set("Content-Type", "application/json")
 
 		if err := json.NewEncoder(w).Encode(mgr.KnownPcaps()); err != nil {
+			http.Error(w, fmt.Sprintf("Encode failed: %v", err), http.StatusInternalServerError)
+		}
+	})
+	rUser.Get("/api/cleanup", func(w http.ResponseWriter, r *http.Request) {
+		minutes, err := strconv.Atoi(r.URL.Query().Get("retention"))
+		if err != nil {
+			http.Error(w, "invalid retention", http.StatusBadRequest)
+			return
+		}
+		retention, err := cleanupRetention(minutes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(mgr.CleanupPreview(retention)); err != nil {
+			http.Error(w, fmt.Sprintf("Encode failed: %v", err), http.StatusInternalServerError)
+		}
+	})
+	rUser.Post("/api/cleanup", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			RetentionMinutes int
+			Confirm          bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !request.Confirm {
+			http.Error(w, "explicit confirmation is required", http.StatusBadRequest)
+			return
+		}
+		retention, err := cleanupRetention(request.RetentionMinutes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		result, err := mgr.Cleanup(retention)
+		if errors.Is(err, manager.ErrCleanupInProgress) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(result); err != nil {
 			http.Error(w, fmt.Sprintf("Encode failed: %v", err), http.StatusInternalServerError)
 		}
 	})

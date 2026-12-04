@@ -154,7 +154,9 @@ type (
 		updatedTagsToSignal map[string]struct{}
 		updatedTagsDone     chan struct{}
 
-		config Config
+		config           Config
+		importJobRunning bool
+		cleanupJob       *cleanupJob
 	}
 
 	Statistics struct {
@@ -173,6 +175,30 @@ type (
 
 	Config struct {
 		AutoInsertLimitToQuery bool
+	}
+
+	CleanupResult struct {
+		RetentionMinutes int
+		Cutoff           time.Time
+		RemovedPcaps     int
+		RetainedPcaps    int
+		RemovedBytes     uint64
+		RetainedBytes    uint64
+		StreamCount      int
+		PacketCount      int
+		Warnings         []string
+	}
+
+	cleanupJob struct {
+		cutoff           time.Time
+		retentionMinutes int
+		result           chan cleanupOutcome
+		running          bool
+	}
+
+	cleanupOutcome struct {
+		result CleanupResult
+		err    error
 	}
 
 	indexReleaser []*index.Reader
@@ -641,6 +667,7 @@ func (mgr *Manager) importPcapJob(filenames []string, nextStreamID uint64, exist
 		newPacketCount += idx.PacketCount()
 	}
 	mgr.jobs <- func() {
+		mgr.importJobRunning = false
 		mgr.allStreams = allStreams
 		existingIndexesReleaser.release(mgr)
 		// add new indexes if some were created
@@ -658,13 +685,11 @@ func (mgr *Manager) importPcapJob(filenames []string, nextStreamID uint64, exist
 		}
 		// remove finished job from queue
 		mgr.importJobs = mgr.importJobs[processedFiles:]
-		// start new import job if there are more queued
-		if len(mgr.importJobs) >= 1 {
-			idxs, rel := mgr.getIndexesCopy(0)
-			go mgr.importPcapJob(mgr.importJobs[:], mgr.nextStreamID, idxs, rel)
-		} else {
+		if len(mgr.importJobs) == 0 {
 			mgr.pcapOverIPCmd <- pcapOverIPCmdFlush
 		}
+		mgr.startCleanupJobIfNeeded()
+		mgr.startImportJobIfNeeded()
 		mgr.startTaggingJobIfNeeded()
 		mgr.startConverterJobIfNeeded()
 		mgr.startMergeJobIfNeeded()
@@ -688,7 +713,7 @@ func (mgr *Manager) importPcapJob(filenames []string, nextStreamID uint64, exist
 }
 
 func (mgr *Manager) startMergeJobIfNeeded() {
-	if mgr.mergeJobRunning || mgr.taggingJobRunning || mgr.converterJobRunning {
+	if mgr.cleanupJob != nil || mgr.mergeJobRunning || mgr.taggingJobRunning || mgr.converterJobRunning {
 		return
 	}
 	// only merge if all tags are on the newest version, prioritize updating tags
@@ -711,7 +736,7 @@ func (mgr *Manager) startMergeJobIfNeeded() {
 }
 
 func (mgr *Manager) startTaggingJobIfNeeded() {
-	if mgr.taggingJobRunning {
+	if mgr.cleanupJob != nil || mgr.taggingJobRunning {
 		return
 	}
 outer:
@@ -774,6 +799,7 @@ func (mgr *Manager) mergeIndexesJob(offset int, indexes []*index.Reader, release
 			mgr.nPacketRecords += packetsDiff
 		}
 		mgr.mergeJobRunning = false
+		mgr.startCleanupJobIfNeeded()
 		mgr.startMergeJobIfNeeded()
 		releaser.release(mgr)
 		mgr.event(Event{
@@ -831,6 +857,7 @@ func (mgr *Manager) updateTagJob(name string, t tag, tagDetails map[string]query
 			}
 		}
 		mgr.taggingJobRunning = false
+		mgr.startCleanupJobIfNeeded()
 		mgr.startTaggingJobIfNeeded()
 		mgr.startConverterJobIfNeeded()
 		mgr.startMergeJobIfNeeded()
@@ -846,15 +873,20 @@ func (mgr *Manager) ImportPcaps(filenames []string) {
 	mgr.jobs <- func() {
 		//add job to be processed by importer goroutine
 		mgr.importJobs = append(mgr.importJobs, filenames...)
-		//start import job when none running
-		if len(mgr.importJobs) == len(filenames) {
-			indexes, releaser := mgr.getIndexesCopy(0)
-			go mgr.importPcapJob(mgr.importJobs[:len(filenames)], mgr.nextStreamID, indexes, releaser)
-		}
+		mgr.startImportJobIfNeeded()
 		mgr.event(Event{
 			Type: "pcapArrived",
 		})
 	}
+}
+
+func (mgr *Manager) startImportJobIfNeeded() {
+	if mgr.cleanupJob != nil || mgr.importJobRunning || len(mgr.importJobs) == 0 {
+		return
+	}
+	mgr.importJobRunning = true
+	indexes, releaser := mgr.getIndexesCopy(0)
+	go mgr.importPcapJob(mgr.importJobs[:], mgr.nextStreamID, indexes, releaser)
 }
 
 func (mgr *Manager) getIndexesCopy(start int) ([]*index.Reader, indexReleaser) {
@@ -924,6 +956,273 @@ func (mgr *Manager) KnownPcaps() []pcapmetadata.PcapInfo {
 	}
 	res := <-c
 	return res
+}
+
+var ErrCleanupInProgress = errors.New("cleanup is already in progress")
+
+func cleanupPlan(knownPcaps []*pcapmetadata.PcapInfo, cutoff time.Time, retentionMinutes int) (CleanupResult, []string, []string) {
+	result := CleanupResult{
+		RetentionMinutes: retentionMinutes,
+		Cutoff:           cutoff,
+		Warnings:         []string{},
+	}
+	retained := []string{}
+	removed := []string{}
+	for _, pcap := range knownPcaps {
+		if pcap.PacketTimestampMax.Before(cutoff) {
+			result.RemovedPcaps++
+			result.RemovedBytes += pcap.Filesize
+			removed = append(removed, pcap.Filename)
+			continue
+		}
+		result.RetainedPcaps++
+		result.RetainedBytes += pcap.Filesize
+		result.PacketCount += int(pcap.PacketCount)
+		retained = append(retained, pcap.Filename)
+	}
+	return result, retained, removed
+}
+
+func (mgr *Manager) CleanupPreview(retention time.Duration) CleanupResult {
+	c := make(chan CleanupResult)
+	cutoff := time.Now().Add(-retention)
+	mgr.jobs <- func() {
+		result, _, _ := cleanupPlan(mgr.builder.KnownPcaps(), cutoff, int(retention/time.Minute))
+		c <- result
+		close(c)
+	}
+	return <-c
+}
+
+func (mgr *Manager) Cleanup(retention time.Duration) (CleanupResult, error) {
+	result := make(chan cleanupOutcome, 1)
+	cutoff := time.Now().Add(-retention)
+	mgr.jobs <- func() {
+		if mgr.cleanupJob != nil {
+			result <- cleanupOutcome{err: ErrCleanupInProgress}
+			return
+		}
+		mgr.cleanupJob = &cleanupJob{
+			cutoff:           cutoff,
+			retentionMinutes: int(retention / time.Minute),
+			result:           result,
+		}
+		mgr.startCleanupJobIfNeeded()
+	}
+	outcome := <-result
+	return outcome.result, outcome.err
+}
+
+func (mgr *Manager) startCleanupJobIfNeeded() {
+	job := mgr.cleanupJob
+	if job == nil || job.running || mgr.importJobRunning || mgr.mergeJobRunning || mgr.taggingJobRunning || mgr.converterJobRunning {
+		return
+	}
+	job.running = true
+	plan, retained, removed := cleanupPlan(mgr.builder.KnownPcaps(), job.cutoff, job.retentionMinutes)
+	if len(removed) == 0 {
+		mgr.cleanupJob = nil
+		job.result <- cleanupOutcome{result: plan}
+		mgr.startImportJobIfNeeded()
+		mgr.startTaggingJobIfNeeded()
+		mgr.startConverterJobIfNeeded()
+		mgr.startMergeJobIfNeeded()
+		return
+	}
+	go mgr.cleanupJobWorker(job, plan, retained, removed)
+}
+
+func discardCleanupBuild(rebuilt *builder.Builder, indexes []*index.Reader) {
+	for _, idx := range indexes {
+		_ = idx.Close()
+		_ = os.Remove(idx.Filename())
+	}
+	if snapshot := rebuilt.SnapshotFilename(); snapshot != "" {
+		_ = os.Remove(snapshot)
+	}
+}
+
+func (mgr *Manager) cleanupJobWorker(job *cleanupJob, plan CleanupResult, retained, removed []string) {
+	rebuilt := builder.NewEmpty(mgr.IndexDir, mgr.SnapshotDir)
+	newIndexes := []*index.Reader{}
+	pending := retained
+	for len(pending) != 0 {
+		processed, _, indexes, _, _, _, err := rebuilt.FromPcap(mgr.PcapDir, pending, newIndexes)
+		if err != nil {
+			discardCleanupBuild(rebuilt, newIndexes)
+			mgr.finishCleanupJob(job, plan, nil, removed, fmt.Errorf("failed to rebuild retained traffic: %w", err))
+			return
+		}
+		if processed == 0 {
+			discardCleanupBuild(rebuilt, newIndexes)
+			mgr.finishCleanupJob(job, plan, nil, removed, errors.New("failed to rebuild retained traffic: no PCAP was processed"))
+			return
+		}
+		newIndexes = append(newIndexes, indexes...)
+		pending = pending[processed:]
+	}
+	mgr.finishCleanupJob(job, plan, &cleanupBuild{builder: rebuilt, indexes: newIndexes}, removed, nil)
+}
+
+type cleanupBuild struct {
+	builder *builder.Builder
+	indexes []*index.Reader
+}
+
+func (mgr *Manager) finishCleanupJob(job *cleanupJob, result CleanupResult, rebuilt *cleanupBuild, removed []string, buildErr error) {
+	mgr.jobs <- func() {
+		if mgr.cleanupJob != job {
+			if rebuilt != nil {
+				discardCleanupBuild(rebuilt.builder, rebuilt.indexes)
+			}
+			job.result <- cleanupOutcome{err: errors.New("cleanup job was cancelled")}
+			return
+		}
+		if buildErr != nil {
+			mgr.cleanupJob = nil
+			job.result <- cleanupOutcome{err: buildErr}
+			mgr.resumeAfterCleanup()
+			return
+		}
+
+		trashDir, err := os.MkdirTemp(mgr.PcapDir, ".cleanup-trash-")
+		if err != nil {
+			discardCleanupBuild(rebuilt.builder, rebuilt.indexes)
+			mgr.cleanupJob = nil
+			job.result <- cleanupOutcome{err: fmt.Errorf("failed to create cleanup quarantine: %w", err)}
+			mgr.resumeAfterCleanup()
+			return
+		}
+		type movedPcap struct{ source, target string }
+		moved := []movedPcap{}
+		for _, filename := range removed {
+			if filepath.Base(filename) != filename {
+				err = fmt.Errorf("invalid PCAP filename %q", filename)
+				break
+			}
+			source := filepath.Join(mgr.PcapDir, filename)
+			target := filepath.Join(trashDir, filename)
+			if err = os.Rename(source, target); err != nil {
+				err = fmt.Errorf("failed to quarantine PCAP %q: %w", filename, err)
+				break
+			}
+			moved = append(moved, movedPcap{source: source, target: target})
+		}
+		if err != nil {
+			for i := len(moved) - 1; i >= 0; i-- {
+				if rollbackErr := os.Rename(moved[i].target, moved[i].source); rollbackErr != nil {
+					log.Printf("cleanup rollback failed for %q: %v", moved[i].source, rollbackErr)
+				}
+			}
+			_ = os.Remove(trashDir)
+			discardCleanupBuild(rebuilt.builder, rebuilt.indexes)
+			mgr.cleanupJob = nil
+			job.result <- cleanupOutcome{err: err}
+			mgr.resumeAfterCleanup()
+			return
+		}
+
+		oldIndexes := indexReleaser(mgr.indexes)
+		mgr.lock(rebuilt.indexes)
+		mgr.builder = rebuilt.builder
+		mgr.indexes = rebuilt.indexes
+		mgr.nStreamRecords = 0
+		mgr.nPacketRecords = 0
+		mgr.nextStreamID = 0
+		for _, idx := range mgr.indexes {
+			mgr.nStreamRecords += idx.StreamCount()
+			mgr.nPacketRecords += idx.PacketCount()
+			if next := idx.MaxStreamID() + 1; mgr.nextStreamID < next {
+				mgr.nextStreamID = next
+			}
+		}
+		mgr.nUnmergeableIndexes = 0
+		mgr.allStreams = bitmask.LongBitmask{}
+		for i := uint64(0); i < mgr.nextStreamID; i++ {
+			mgr.allStreams.Set(uint(i))
+		}
+		oldIndexes.release(mgr)
+
+		emptyMark, parseErr := query.Parse("id:-1")
+		if parseErr != nil {
+			panic(parseErr)
+		}
+		for name, tag := range mgr.tags {
+			tag.Matches = bitmask.LongBitmask{}
+			if _, _, isMark := parseTagName(name); isMark {
+				tag.definition = "id:-1"
+				tag.Conditions = emptyMark.Conditions
+				tag.features = emptyMark.Conditions.Features()
+				tag.Uncertain = bitmask.LongBitmask{}
+			} else {
+				tag.Uncertain = mgr.allStreams
+			}
+			mgr.updatedTagsToSignal[name] = struct{}{}
+		}
+		mgr.inheritTagUncertainty()
+		for name, converter := range mgr.converters {
+			mgr.streamsToConvert[name] = &bitmask.LongBitmask{}
+			if resetErr := converter.Reset(); resetErr != nil {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("failed to reset converter %q: %v", name, resetErr))
+			}
+		}
+
+		newSnapshot := rebuilt.builder.SnapshotFilename()
+		if snapshots, listErr := tools.ListFiles(mgr.SnapshotDir, "snap"); listErr != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("failed to list old snapshots: %v", listErr))
+		} else {
+			for _, snapshot := range snapshots {
+				if snapshot == newSnapshot {
+					continue
+				}
+				if removeErr := os.Remove(snapshot); removeErr != nil {
+					result.Warnings = append(result.Warnings, fmt.Sprintf("failed to remove old snapshot: %v", removeErr))
+				}
+			}
+		}
+		for _, pcap := range moved {
+			if removeErr := os.Remove(pcap.target); removeErr != nil {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("failed to remove quarantined PCAP %q: %v", filepath.Base(pcap.target), removeErr))
+			}
+		}
+		if removeErr := os.Remove(trashDir); removeErr != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("failed to remove cleanup quarantine: %v", removeErr))
+		}
+
+		result.StreamCount = int(mgr.nextStreamID)
+		result.PacketCount = int(mgr.builder.PacketCount())
+		if saveErr := mgr.saveState(); saveErr != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("failed to save cleanup state: %v", saveErr))
+		}
+		mgr.event(Event{
+			Type: "pcapProcessed",
+			PcapStats: &PcapStatistics{
+				PcapCount:         len(mgr.builder.KnownPcaps()),
+				ImportJobCount:    len(mgr.importJobs),
+				StreamCount:       int(mgr.nextStreamID),
+				PacketCount:       int(mgr.builder.PacketCount()),
+				IndexCount:        len(mgr.indexes),
+				StreamRecordCount: mgr.nStreamRecords,
+				PacketRecordCount: mgr.nPacketRecords,
+			},
+		})
+		mgr.cleanupJob = nil
+		job.result <- cleanupOutcome{result: result}
+		mgr.resumeAfterCleanup()
+	}
+}
+
+func (mgr *Manager) resumeAfterCleanup() {
+	mgr.startImportJobIfNeeded()
+	if len(mgr.importJobs) == 0 {
+		select {
+		case mgr.pcapOverIPCmd <- pcapOverIPCmdFlush:
+		default:
+		}
+	}
+	mgr.startTaggingJobIfNeeded()
+	mgr.startConverterJobIfNeeded()
+	mgr.startMergeJobIfNeeded()
 }
 
 func makeTagInfo(name string, t *tag) *TagInfo {
@@ -1397,7 +1696,7 @@ func (r *indexReleaser) release(mgr *Manager) {
 }
 
 func (mgr *Manager) startConverterJobIfNeeded() {
-	if mgr.converterJobRunning {
+	if mgr.cleanupJob != nil || mgr.converterJobRunning {
 		return
 	}
 	activeConverters := []*converters.CachedConverter(nil)
@@ -1567,6 +1866,7 @@ func (mgr *Manager) convertStreamJob(allConverters []*converters.CachedConverter
 			})
 		}
 		mgr.inheritTagUncertainty()
+		mgr.startCleanupJobIfNeeded()
 		mgr.startTaggingJobIfNeeded()
 		mgr.startConverterJobIfNeeded()
 		releaser.release(mgr)

@@ -12,6 +12,7 @@ import Tags from "./components/Tags.vue";
 import Graph from "./components/Graph.vue";
 import ResultsLayout from "./components/ResultsLayout.vue";
 import Stream from "./components/Stream.vue";
+import Cleanup from "./components/Cleanup.vue";
 
 export default createRouter({
   history: createWebHashHistory(),
@@ -34,6 +35,11 @@ export default createRouter({
           path: "settings",
           name: "settings",
           component: Settings,
+        },
+        {
+          path: "cleanup",
+          name: "cleanup",
+          component: Cleanup,
         },
         {
           path: "pcaps",
