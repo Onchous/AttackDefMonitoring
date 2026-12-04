@@ -5,6 +5,7 @@ import axios, {
 } from "axios";
 import type { Base64, DateTimeString } from "@/types/common";
 import {
+  isCleanupResult,
   isConfig,
   isConvertersResponse,
   isGraphResponse,
@@ -118,6 +119,19 @@ export type PcapInfo = {
 
 /** @see {isPcapsResponse} ts-auto-guard:type-guard */
 export type PcapsResponse = PcapInfo[];
+
+/** @see {isCleanupResult} ts-auto-guard:type-guard */
+export type CleanupResult = {
+  RetentionMinutes: number;
+  Cutoff: DateTimeString;
+  RemovedPcaps: number;
+  RetainedPcaps: number;
+  RemovedBytes: number;
+  RetainedBytes: number;
+  StreamCount: number;
+  PacketCount: number;
+  Warnings: string[];
+};
 
 export type ProcessStats = {
   Running: boolean;
@@ -293,6 +307,19 @@ const APIClient = {
   },
   async getPcaps() {
     return this.performGuarded("get", `/pcaps.json`, isPcapsResponse);
+  },
+  async getCleanupPreview(retentionMinutes: number) {
+    return this.performGuarded("get", `/cleanup`, isCleanupResult, null, {
+      retention: retentionMinutes,
+    });
+  },
+  async cleanup(retentionMinutes: number) {
+    return this.performGuarded(
+      "post",
+      `/cleanup`,
+      isCleanupResult,
+      JSON.stringify({ RetentionMinutes: retentionMinutes, Confirm: true }),
+    );
   },
   async uploadPcap(
     file: File,

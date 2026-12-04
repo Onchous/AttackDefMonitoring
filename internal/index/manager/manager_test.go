@@ -390,6 +390,103 @@ func importSomePackets(t *testing.T, mgr *Manager, t1 time.Time, eventType strin
 	}
 }
 
+func importPacketFile(t *testing.T, mgr *Manager, packet pcapOverIPPacket) string {
+	t.Helper()
+	pcaps, err := writePcaps(mgr.PcapDir, []pcapOverIPPacket{packet})
+	if err != nil {
+		t.Fatalf("writePcaps failed with error: %v", err)
+	}
+	if len(pcaps) != 1 {
+		t.Fatalf("writePcaps returned %d files, want 1", len(pcaps))
+	}
+	events, closer := mgr.Listen()
+	mgr.ImportPcaps(pcaps)
+	waitForEvent(t, events, closer, "pcapProcessed")
+	return pcaps[0]
+}
+
+func TestCleanupRetainsSelectedWindow(t *testing.T) {
+	dirs := makeTempdirs(t)
+	mgr := makeManager(t, dirs)
+
+	now := time.Now().UTC()
+	oldPcap := importPacketFile(t, mgr, makeUDPPacket(
+		"1.2.3.4:1111", "4.3.2.1:4321", now.Add(-3*time.Hour), "old",
+	))
+	recentPcap := importPacketFile(t, mgr, makeUDPPacket(
+		"1.2.3.4:2222", "4.3.2.1:4321", now.Add(-30*time.Minute), "recent",
+	))
+	if err := mgr.AddTag("service/recent", "blue", "cport:2222"); err != nil {
+		mgr.Close()
+		t.Fatalf("Manager.AddTag failed with error: %v", err)
+	}
+	if err := mgr.AddTag("mark/selected", "red", "id:1"); err != nil {
+		mgr.Close()
+		t.Fatalf("Manager.AddTag failed with error: %v", err)
+	}
+
+	preview := mgr.CleanupPreview(time.Hour)
+	if preview.RemovedPcaps != 1 || preview.RetainedPcaps != 1 {
+		mgr.Close()
+		t.Fatalf("CleanupPreview() = %+v, want one removed and one retained PCAP", preview)
+	}
+	result, err := mgr.Cleanup(time.Hour)
+	if err != nil {
+		mgr.Close()
+		t.Fatalf("Manager.Cleanup failed with error: %v", err)
+	}
+	if result.RemovedPcaps != 1 || result.RetainedPcaps != 1 || result.StreamCount != 1 || result.PacketCount != 1 {
+		mgr.Close()
+		t.Fatalf("Manager.Cleanup() = %+v, want one retained PCAP, stream, and packet", result)
+	}
+	if len(result.Warnings) != 0 {
+		mgr.Close()
+		t.Fatalf("Manager.Cleanup() warnings = %v, want none", result.Warnings)
+	}
+	if _, err := os.Stat(path.Join(mgr.PcapDir, oldPcap)); !os.IsNotExist(err) {
+		mgr.Close()
+		t.Fatalf("old PCAP still exists or stat failed unexpectedly: %v", err)
+	}
+	if _, err := os.Stat(path.Join(mgr.PcapDir, recentPcap)); err != nil {
+		mgr.Close()
+		t.Fatalf("retained PCAP is unavailable: %v", err)
+	}
+	if got := mgr.tags["mark/selected"].definition; got != "id:-1" {
+		mgr.Close()
+		t.Fatalf("mark definition after cleanup = %q, want id:-1", got)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for mgr.ListTags()[1].MatchingCount != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	tags := mgr.ListTags()
+	if tags[0].Name != "mark/selected" || tags[0].MatchingCount != 0 || tags[1].Name != "service/recent" || tags[1].MatchingCount != 1 {
+		mgr.Close()
+		t.Fatalf("Manager.ListTags() after cleanup = %+v", tags)
+	}
+	view := mgr.GetView()
+	stream, err := view.Stream(0)
+	if err != nil {
+		view.Release()
+		mgr.Close()
+		t.Fatalf("View.Stream failed with error: %v", err)
+	}
+	data, err := stream.Data("")
+	view.Release()
+	if err != nil || len(data) != 1 || string(data[0].Content) != "recent" {
+		mgr.Close()
+		t.Fatalf("retained Stream.Data() = %+v, %v, want recent", data, err)
+	}
+
+	mgr.Close()
+	mgr = makeManager(t, dirs)
+	defer mgr.Close()
+	if status := mgr.Status(); status.PcapCount != 1 || status.StreamCount != 1 || status.PacketCount != 1 {
+		t.Fatalf("Status() after restart = %+v, want one PCAP, stream, and packet", status)
+	}
+}
+
 func TestWebhooks(t *testing.T) {
 	dirs := makeTempdirs(t)
 	mgr := makeManager(t, dirs)

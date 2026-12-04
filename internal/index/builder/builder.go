@@ -31,11 +31,15 @@ type (
 	}
 )
 
-func New(pcapDir, indexDir, snapshotDir string, cachedKnownPcaps []*pcapmetadata.PcapInfo) (*Builder, error) {
-	b := Builder{
+func NewEmpty(indexDir, snapshotDir string) *Builder {
+	return &Builder{
 		indexDir:    indexDir,
 		snapshotDir: snapshotDir,
 	}
+}
+
+func New(pcapDir, indexDir, snapshotDir string, cachedKnownPcaps []*pcapmetadata.PcapInfo) (*Builder, error) {
+	b := *NewEmpty(indexDir, snapshotDir)
 	cachedKnownPcapsMap := map[string]*pcapmetadata.PcapInfo{}
 	for _, p := range cachedKnownPcaps {
 		cachedKnownPcapsMap[p.Filename] = p
@@ -572,4 +576,11 @@ func (b *Builder) PacketCount() uint {
 
 func (b *Builder) KnownPcaps() []*pcapmetadata.PcapInfo {
 	return b.knownPcaps
+}
+
+func (b *Builder) SnapshotFilename() string {
+	if b.snapshotFilename == "" {
+		return ""
+	}
+	return filepath.Join(b.snapshotDir, b.snapshotFilename)
 }

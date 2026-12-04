@@ -2,7 +2,7 @@
  * Generated type guards for "apiClient.ts".
  * WARNING: Do not manually change this file.
  */
-import { Error, SearchResult, SearchResponse, StreamData, Statistics, MainStderr, Config, PcapsResponse, ConvertersResponse, ProcessStderr, PcapOverIPResponse, Webhooks, TagInfo, TagsResponse, GraphResponse } from "./apiClient";
+import { Error, SearchResult, SearchResponse, StreamData, Statistics, MainStderr, Config, PcapsResponse, CleanupResult, ConvertersResponse, ProcessStderr, PcapOverIPResponse, Webhooks, TagInfo, TagsResponse, GraphResponse } from "./apiClient";
 
 export function isError(obj: unknown): obj is Error {
     const typedObj = obj as Error
@@ -185,6 +185,27 @@ export function isPcapsResponse(obj: unknown): obj is PcapsResponse {
             typeof e["PacketTimestampMax"] === "string" &&
             typeof e["ParseTime"] === "string" &&
             typeof e["PacketCount"] === "number"
+        )
+    )
+}
+
+export function isCleanupResult(obj: unknown): obj is CleanupResult {
+    const typedObj = obj as CleanupResult
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typeof typedObj["RetentionMinutes"] === "number" &&
+        typeof typedObj["Cutoff"] === "string" &&
+        typeof typedObj["RemovedPcaps"] === "number" &&
+        typeof typedObj["RetainedPcaps"] === "number" &&
+        typeof typedObj["RemovedBytes"] === "number" &&
+        typeof typedObj["RetainedBytes"] === "number" &&
+        typeof typedObj["StreamCount"] === "number" &&
+        typeof typedObj["PacketCount"] === "number" &&
+        Array.isArray(typedObj["Warnings"]) &&
+        typedObj["Warnings"].every((e: any) =>
+            typeof e === "string"
         )
     )
 }

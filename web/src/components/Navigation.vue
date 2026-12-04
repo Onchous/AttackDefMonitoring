@@ -43,6 +43,12 @@
         >
       </template>
     </v-list-item>
+    <v-list-item slim link density="compact" exact :to="{ name: 'cleanup' }">
+      <template #prepend>
+        <v-icon size="small">mdi-broom</v-icon>
+      </template>
+      <v-list-item-title>Чистка</v-list-item-title>
+    </v-list-item>
     <v-list-group
       v-for="tagType in tagTypes"
       :key="tagType.key"

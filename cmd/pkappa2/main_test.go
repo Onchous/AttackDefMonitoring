@@ -211,6 +211,37 @@ func TestStatus(t *testing.T) {
 	// TODO: Add pcaps and check the status
 }
 
+func TestCleanupAPIRequiresAllowedRetentionAndConfirmation(t *testing.T) {
+	dirs := makeTempdirs(t)
+	mgr := makeManager(t, dirs)
+	defer mgr.Close()
+	r := setupRouter(mgr, nil, nil)
+
+	tests := []struct {
+		name   string
+		method string
+		url    string
+		body   string
+		want   int
+	}{
+		{name: "preview", method: http.MethodGet, url: "/api/cleanup?retention=15", want: http.StatusOK},
+		{name: "invalid preview", method: http.MethodGet, url: "/api/cleanup?retention=30", want: http.StatusBadRequest},
+		{name: "missing confirmation", method: http.MethodPost, url: "/api/cleanup", body: `{"RetentionMinutes":15}`, want: http.StatusBadRequest},
+		{name: "invalid cleanup", method: http.MethodPost, url: "/api/cleanup", body: `{"RetentionMinutes":30,"Confirm":true}`, want: http.StatusBadRequest},
+		{name: "confirmed cleanup", method: http.MethodPost, url: "/api/cleanup", body: `{"RetentionMinutes":120,"Confirm":true}`, want: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, tt.url, strings.NewReader(tt.body))
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, req)
+			if rr.Code != tt.want {
+				t.Fatalf("%s %s returned %d (%s), want %d", tt.method, tt.url, rr.Code, rr.Body.String(), tt.want)
+			}
+		})
+	}
+}
+
 func TestWebsocket(t *testing.T) {
 	dirs := makeTempdirs(t)
 	mgr := makeManager(t, dirs)
